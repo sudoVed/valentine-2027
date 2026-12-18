@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#100d12">
+<meta name="description" content="A seed made of letters. A rose made of ways to say I love you.">
+<title>When Words Are Enough</title><link rel="stylesheet" href="./style.css?v=10-final">
+</head>
+<body>
+<main id="garden" data-phase="seed">
+<div class="scene" id="scene">
+<canvas id="world" aria-label="Interactive three-dimensional seed and rose. Drag to rotate, scroll or pinch to zoom after flowering." role="img" tabindex="0"></canvas>
+</div>
+<audio id="score" preload="auto" src="./assets/germination.mp3"></audio>
+<section id="intro" class="intro">
+  <h1>When Words<br>Are Enough</h1>
+</section>
+<section id="reader" class="reader" aria-label="Current translation" hidden>
+ <small id="language"></small><p id="spoken" class="sr" dir="auto"></p>
+</section>
+<section id="bloom-caption" class="bloom-caption" hidden>
+ <h2>I love you<span>.</span></h2>
+ <p><span id="phrase-count">32,800</span> phrases woven into one rose.</p>
+</section>
+<footer class="controls">
+ <p id="load" role="status">Threading the letters…</p>
+ <div id="seed-tools" class="toolset">
+  <button id="plant" class="primary" disabled>Plant the seed</button>
+ </div>
+ <div id="play-tools" class="toolset" hidden>
+  <button id="pause">Pause</button><button id="skip">Skip to bloom</button>
+ </div>
+ <div id="bloom-tools" class="toolset" hidden inert aria-hidden="true">
+  <button id="read" class="primary">Read</button>
+  <button id="find" aria-expanded="false" aria-controls="find-panel">Find a language</button>
+  <button id="overview">Overview</button>
+  <button id="replay">Replay</button>
+ </div>
+</footer>
+<section id="find-panel" class="find-panel" aria-label="Find a phrase in the bloom" hidden>
+ <label for="search">Find a language</label><input id="search" type="search" autocomplete="off" placeholder="Tamil, French, 사랑해…">
+ <ul id="results" aria-label="Matching languages"></ul>
+</section>
+<div class="sr" id="live" aria-live="polite"></div>
+<noscript><p class="noscript">Enable JavaScript to plant the seed.</p></noscript>
+</main>
+<script type="module" src="./app.js?v=10-final"></script>
+</body></html>
