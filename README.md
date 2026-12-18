@@ -1,46 +1,22 @@
 # When Words Are Enough
 
-**Valentine 2027 · An interactive rose made entirely of type.**
+This is the third Valentine's site I've made. I liked the idea of a rose made out of different ways to say *I love you*, but I wanted to start a little earlier. So you get a seed first. It's just a clump of letters. Plant it and the letters finally have something to say.
 
-A seed starts as a jumble of characters. Plant it and it grows into a rose made from little ways to say *I love you*. Once it blooms, turn it around, find a language, or lift a phrase off a petal to read it.
+[Try it here](https://sudoved.github.io/valentine-2027/)
 
-## Run it locally
+You can turn the rose around once it's grown. My favorite bit is **Read**: the camera finds a line on one of the petals, and the words lift off it. You can also pick a language yourself.
 
-You’ll need Node.js 22 or newer. There’s nothing to install from npm.
+The growth animation was baked in Blender. Three.js places the text on the animated shapes, but the shapes themselves aren't drawn. The **32,800** on screen counts all the places a phrase is printed, not 32,800 translations. The list is in [`v3/phrases.tsv`](v3/phrases.tsv): 149 language entries and 146 distinct written phrases.
 
-```sh
-npm test
-npm run dev
-```
+### Run it locally
 
-Open the address printed by the preview server (normally `http://127.0.0.1:4173/`). The app loads animation data over HTTP, so opening the HTML through `file://` won’t work. `npm run build` writes a self-contained static site to `dist/`.
+With Node.js 22 or newer, run `npm run dev` and open [localhost:4173](http://127.0.0.1:4173/). No `npm install`. Run `npm test` for the asset and search checks. Three.js's license is [here](v3/vendor/THREE-LICENSE.txt).
 
-## The experience
+### Bonus: things that fought back
 
-- Drag to turn the seed or the finished rose. Scroll or pinch to zoom once it’s bloomed. The arrow keys rotate when the canvas has focus.
-- **Plant the seed** starts both the growth and the original score. Pause pauses both. Skip goes to the final bloom.
-- **Read** lifts one phrase at a time off a petal. **Find a language** browses or searches the full list. Click away from a close-up or select **Overview** to return to the whole rose.
-- **Replay** resets to the seed. Reduced-motion settings skip the main camera transitions.
-
-## How it works
-
-Blender growth is sampled into **65 poses across 384 source frames**. The browser interpolates those samples to attach actual glyphs to the growing plant. Neither renderer paints a solid stem, leaf, or petal behind the text. A depth field estimated from the ink itself softens the letters behind foreground layers as the rose turns. The same poses and lettering drive the Three.js/WebGL view and the Canvas fallback.
-
-The count is **32,800 phrase placements**, not 32,800 translations. The editable list has **149 language entries and 146 distinct written phrases**: some languages share a written form. The seed separately uses **1,136 jumbled character placements**. The original score is bundled locally; there are no streaming embeds, API keys, or runtime service dependencies.
-
-| Where | What |
-| --- | --- |
-| `v3/phrases.tsv` | Editable language names, ISO codes, phrases, and usage notes |
-| `v3/rose.js`, `v3/paper.js` | Animation, camera, WebGL, and Canvas rendering |
-| `v3/ink-depth.js`, `v3/pose-codec.js` | View-dependent ink shading and lossless pose decoding |
-| `v3/assets/` | Baked poses, shaped text atlas, and the score |
-| `v3/ink.py`, `v3/export_plant.py`, `v3/score.py` | Optional tools for regenerating assets |
-| `scripts/verify.mjs` | Pose integrity, phrase counts, search, and animation checks |
-
-The bundled assets are enough to run and deploy the site; the editable Blender scene is not part of this web export. To rebuild the atlas after editing the TSV, run `python ink.py` from `v3/` with Noto fonts, Pillow with RAQM, fontTools, and fontconfig installed. To regenerate the score, `python v3/score.py` uses NumPy, SciPy, and FFmpeg.
-
-## Publish
-
-Push the source to an empty GitHub repository. For an optional public demo, set **Settings → Pages → Source → GitHub Actions** (where your plan and repository visibility support it). Then manually run **Deploy rose to GitHub Pages** on `main` from the Actions tab. Nothing deploys just because you push. All app URLs are relative so a GitHub Pages repository subpath works.
-
-The only bundled third-party runtime is Three.js. Its [MIT notice](v3/vendor/THREE-LICENSE.txt) stays with the distribution. The text atlas is rasterized from Noto fonts; no font binaries are bundled.
+- The first seed looked like a peanut cracking open. The shoot looked like it had nothing to do with the seed. The fix was one small opening with the shoot growing out of it, not another shell animation.
+- The early leaves looked like someone had stamped them onto a pole. That's why the growth moved to Blender: the stem needed to lengthen in sections, and the leaves needed time to unfold.
+- With no solid faces, you could see the green under the flower straight through the petals. Putting the faces back made it look like text printed on a model. Now the letters further back fade instead. I had to tone that down too, because nudging the rose made the colors shuffle.
+- A fast drag used to send the camera through the rose. Now you turn the model itself. Getting back to the full rose is a separate camera move, not a snap.
+- I had *Angel* by Massive Attack in mind, but the SoundCloud embed didn't work the way I wanted. The short cue in this version starts when you plant the seed. No extra Play button.
+- The motion file was 8.5 MB. Saving the differences between poses instead of every position outright got it down to 1.2 MB without changing the animation.
