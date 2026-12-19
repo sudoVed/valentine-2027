@@ -1,6 +1,6 @@
 
 import * as T from './vendor/three.module.min.js';
-import {makePaperRenderer} from './paper.js?v=10-final';
+import {makePaperRenderer} from './paper.js?v=13-read';
 import {decodePoseBytes} from './pose-codec.js?v=10';
 import {INK_CELL,depthShadeGLSL} from './ink-depth.js?v=8';
 
@@ -259,19 +259,45 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
  }));
  ink.frustumCulled=false;ink.renderOrder=2;group.add(ink);
  const focusTex=inkMap.clone();focusTex.minFilter=T.LinearFilter;focusTex.magFilter=T.LinearFilter;focusTex.needsUpdate=true;
- const focusU={ink:{value:focusTex},rect:{value:new T.Vector4()},opacity:{value:0},texel:{value:new T.Vector2(2/inkMap.image.width,2/inkMap.image.height)}};
+ const focusU={sharp:{value:0},ink:{value:focusTex},rect:{value:new T.Vector4()},opacity:{value:0},texel:{value:new T.Vector2(2/inkMap.image.width,2/inkMap.image.height)}};
+ // A selected phrase owns its texture. Never re-upload a different
+ // sized bitmap to the same WebGL storage, or switch it mid-lift.
+ let activeFocusTexture=null;
+ function bindFocus(tile,img=null){
+  activeFocusTexture?.dispose();
+  activeFocusTexture=null;
+  if(img){
+   if(field){
+    const texture=new T.Texture(img);
+    texture.minFilter=T.LinearMipmapLinearFilter;
+    texture.magFilter=T.LinearFilter;
+    texture.needsUpdate=true;
+    activeFocusTexture=texture;
+   }
+   focusU.rect.value.set(0,0,1,1);
+   focusU.texel.value.set(3/img.naturalWidth,3/img.naturalHeight);
+  }else{
+   focusU.rect.value.set(...tile.uv);
+   focusU.texel.value.set(2/inkMap.image.width,2/inkMap.image.height);
+  }
+  focusU.ink.value=activeFocusTexture||focusTex;
+  focusU.image=img;focusU.sharp.value=+!!img;
+ }
  const focus=new T.Mesh(new T.PlaneGeometry(1,1),new T.ShaderMaterial({
   uniforms:focusU, transparent:true,depthTest:false,depthWrite:false, toneMapped:false,
   vertexShader:'varying vec2 p; void main(){p=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-  fragmentShader:`uniform sampler2D ink; uniform vec4 rect; uniform float opacity; uniform vec2 texel; varying vec2 p;
+  fragmentShader:`uniform sampler2D ink; uniform vec4 rect; uniform float opacity,sharp; uniform vec2 texel; varying vec2 p;
    void main(){
     vec2 k=rect.xy+p*rect.zw;
     float a=texture2D(ink,k).a;
     vec2 d=texel;
     float edge=max(max(texture2D(ink,k+vec2(d.x,0.)).a,texture2D(ink,k-vec2(d.x,0.)).a),max(texture2D(ink,k+vec2(0.,d.y)).a,texture2D(ink,k-vec2(0.,d.y)).a));
-    float alpha=max(a,.78*edge)*opacity;
+    float rim=.53*edge*(1.-a);
+    float alpha=mix(max(a,.78*edge),a+rim,sharp)*opacity;
     if(alpha<.009) discard;
-    vec3 c=mix(vec3(.96,.63,.64),vec3(.52,.063,.15),smoothstep(.04,.78,a));
+    vec3 original=mix(vec3(.96,.63,.64),vec3(.52,.063,.15),smoothstep(.04,.78,a));
+    vec3 detail=mix(vec3(.91,.52,.57),vec3(.61,.105,.196),a/max(.001,a+rim));
+    vec3 c=mix(original,detail,sharp);
     gl_FragColor=vec4(c,alpha);
    }`
  }));
@@ -355,14 +381,25 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
   const worldUp=new T.Vector3(0,0,1);
   const nativeUp=outward.clone().cross(tangent).normalize();
   const up=worldUp.lerp(nativeUp,.20).normalize();
-  readItem={p,q:q.clone().addScaledVector(outward,.0018),outward,up,width,nativeWidth,amount:0,started:false};
-  focusU.rect.value.set(...p.q.uv);focusU.opacity.value=0; U.chosen.value=p.id; U.lift.value=0;
+  readItem={p,q:q.clone().addScaledVector(outward,.0018),outward,up,width,nativeWidth,amount:0,started:false,detail:null,detailDone:false};
+  const selection=readItem;
+  if(matchMedia('(pointer: coarse)').matches){
+   const img=new Image();
+   img.decoding='async';
+   img.onload=()=>{
+    if(readItem!==selection||selection.started)return;
+    selection.detail=img;selection.detailDone=true;
+   };
+   img.onerror=()=>{if(readItem===selection)selection.detailDone=true;};
+   img.src=new URL('./assets/read/'+p.q.code+'.png',import.meta.url).href;
+  }else selection.detailDone=true;
+  focusU.opacity.value=0; U.chosen.value=p.id; U.lift.value=0;
   focus.visible=false;arrived=false;readDelay=0;nextAt=0;
   cb.read?.(p.q);return true;
  }
  function resetRead(){
   if(!readOn&&!readItem)return;
-  readOn=false;readItem=null;focus.visible=false;nextAt=0;U.chosen.value=-1;U.lift.value=0;cb.read?.(null);
+  readOn=false;readItem=null;focus.visible=false;activeFocusTexture?.dispose();activeFocusTexture=null;focusU.ink.value=focusTex;focusU.image=null;nextAt=0;U.chosen.value=-1;U.lift.value=0;cb.read?.(null);
  }
  function goHome(type, skip=false){
   if(type==='settling'&&phase!=='growing')return;
@@ -413,6 +450,7 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
  }
  function land(){
   flight=null;focus.visible=false;focusU.opacity.value=0;U.chosen.value=-1;U.lift.value=0;U.quiet.value=0;
+  activeFocusTexture?.dispose();activeFocusTexture=null;focusU.ink.value=focusTex;focusU.image=null;
   phase='bloom';cb.phase?.(phase);
  }
  function paint(now){
@@ -447,7 +485,11 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
    desPos.copy(q).addScaledVector(outward,dist);
    desQ.copy(lookQ(desPos,aim,up));cam.fov=33;
    const gap=cam.position.distanceTo(desPos); readDelay+=dt;
-   if(gap<dist*.63||readDelay>1.23||opts.reduced)readItem.started=true;
+   if(!readItem.started && (gap<dist*.63||readDelay>1.23||opts.reduced)
+      && (readItem.detailDone||readDelay>=.48)){
+    bindFocus(readItem.p.q,readItem.detail);
+    readItem.started=true;lastPaint=null;
+   }
    if(readItem.started){
     readItem.amount=opts.reduced?1:clamp(readItem.amount+dt/.84);
     const pop=ease(readItem.amount),w=T.MathUtils.lerp(nativeWidth,width,pop);
@@ -486,6 +528,12 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
   cb.phase?.(phase);
  }
  const points=new Map();let readTap=null;
+ function focusCorners(){
+  return [[-.5,-.5],[.5,-.5],[.5,.5],[-.5,.5]].map(([x,y])=>{
+   const v=new T.Vector3(x*focus.scale.x,y*focus.scale.y,0).applyQuaternion(focus.quaternion).add(focus.position).project(cam);
+   return [(v.x+1)*canvas.clientWidth*.5,(1-v.y)*canvas.clientHeight*.5];
+  });
+ }
  function onLiftedInk(x,y){
   if(!focus.visible)return false;
   const rect=canvas.getBoundingClientRect();
@@ -535,7 +583,7 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
  requestAnimationFrame(paint);
  return {start,reset,skip:()=>goHome('settling',true),select,overview:()=>goHome('returning'),zoomBy,spin,
   pause:()=>{if(phase!=='growing')return false;paused=!paused;return paused;},get phase(){return phase;},get reading(){return readOn;}, words,glyphs,
-  readLanguages:[...choosePool.keys()],inspect:()=>({phase,t,read:readItem?.p.q.name,word:readItem?.p.q.phrase,onSurface:!!readItem,focusVisible:focus.visible,lift:readItem?.amount??0,seedOpacity:1-ease((U.timeline.value-119)/72),totals,words,glyphs,modelTurns:group.rotation.z,cam:[...cam.position.toArray()],scene:renderer.info.render}),
+  readLanguages:[...choosePool.keys()],inspect:()=>({phase,t,read:readItem?.p.q.name,word:readItem?.p.q.phrase,onSurface:!!readItem,focusVisible:focus.visible,focusSource:focus.visible?(focusU.image?'detail':'atlas'):null,focusBounds:focus.visible?focusCorners():null,lift:readItem?.amount??0,seedOpacity:1-ease((U.timeline.value-119)/72),totals,words,glyphs,modelTurns:group.rotation.z,cam:[...cam.position.toArray()],scene:renderer.info.render}),
  };
 }
 

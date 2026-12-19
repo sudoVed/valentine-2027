@@ -1,5 +1,5 @@
 
-import subprocess,json,re,unicodedata,math
+import subprocess,json,re,unicodedata,math,sys
 from pathlib import Path
 from PIL import Image,ImageFont,ImageDraw,features
 from fontTools.ttLib import TTFont
@@ -41,6 +41,37 @@ def use_font(fam,phrase):
    cmaps[f,i]=set(tt.getBestCmap().keys())
   if set(chars)<=cmaps[f,i]:return f,i
  raise RuntimeError((fam,phrase,chars))
+# Preserve the small plant atlas. Render full-resolution, shaped masks only
+# for the phrase that lifts off the petal in Read mode.
+if '--read-only' in sys.argv:
+ atlas=json.loads(Path('assets/ink.json').read_text(encoding='utf-8'))
+ atlas_width,atlas_height=Image.open('assets/ink.png').size
+ out=Path('assets/read')
+ out.mkdir(exist_ok=True)
+ for e, original in zip(languages, atlas['phrases'], strict=True):
+  assert (e['code'],e['phrase'])==(original['code'],original['phrase'])
+  t=e['phrase']; direction='rtl' if e['rtl'] else 'ltr'
+  file,i=use_font(e['font'],t)
+  n=99
+  while True:
+   small=ImageFont.truetype(file,n,index=i,layout_engine=ImageFont.Layout.RAQM)
+   box=small.getbbox(t,direction=direction,stroke_width=1)
+   if box[2]-box[0]<=1050:break
+   n=int(n*.84)
+  f=ImageFont.truetype(file,n*3,index=i,layout_engine=ImageFont.Layout.RAQM)
+  x0,y0,x1,y1=f.getbbox(t,direction=direction,stroke_width=2)
+  w=round(original['uv'][2]*atlas_width)*3
+  h=round(original['uv'][3]*atlas_height)*3
+  # Match original tile sizing exactly, including the clear edge.
+  im=Image.new('L',(x1-x0+36,y1-y0+36))
+  ImageDraw.Draw(im).text((18-x0,18-y0),t,font=f,fill=255,stroke_width=2,direction=direction)
+  im.thumbnail((w,h),Image.Resampling.LANCZOS)
+  rgba=Image.new('RGBA',(w,h),(255,255,255,0))
+  rgba.paste((255,255,255,255),((w-im.width)//2,(h-im.height)//2),im)
+  rgba.save(out/(e['code']+'.png'),optimize=True)
+ print('Built',len(languages),'full-resolution Read masks')
+ sys.exit(0)
+
 tiles=[]
 for n,e in enumerate(languages+[dict(phrase=g,font='Noto Sans',rtl=False) for g in glyphs]):
  t=e['phrase'];direction='rtl' if e['rtl'] else 'ltr'
