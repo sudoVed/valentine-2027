@@ -25,15 +25,6 @@ assert(ink.phrases.some(o=>o.name==='Tamil'&&o.phrase.includes('கா')));
 assert(ink.phrases.some(o=>o.rtl&&o.name==='Arabic'));
 assert(ink.phrases.every(p=>p.uv.every(n=>Number.isFinite(n))&&p.ratio>0));
 assert.equal(readFileSync(p+'ink.png')[25],6,'atlas PNG must encode RGBA');
-const pngSize=b=>[b.readUInt32BE(16),b.readUInt32BE(20)];
-const [inkW,inkH]=pngSize(readFileSync(p+'ink.png'));
-for(const e of ink.phrases){
- assert.deepEqual(pngSize(readFileSync(p+'read/'+e.code+'.png')),
-  [Math.round(e.uv[2]*inkW)*3,Math.round(e.uv[3]*inkH)*3],
-  e.name+' close-up must use a 3x mask with the original aspect ratio');
-}
-console.log('Verified all 149 full-resolution Read masks.');
-
 
 const sound=readFileSync(p+'germination.mp3');
 assert(sound.length>10000);

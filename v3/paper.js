@@ -120,25 +120,22 @@ export function makePaperRenderer(canvas,d,raw,ink,g,U,focus,focusU,group,scene)
     pd.set(0,-1,0).applyQuaternion(focus.quaternion).multiplyScalar(focus.scale.y*.5).add(focus.position).project(cam);
     const cx=(pv.x+1)*W*.5,cy=(1-pv.y)*H*.5,ux=(pu.x-pv.x)*W,uy=(pv.y-pu.y)*H,vx=(pd.x-pv.x)*W,vy=(pv.y-pd.y)*H;
     const q=focusU.rect.value;
-    const detail=focusU.detail.value?focusU.closeup.value.image:null;
-    const key=q.toArray().join(',')+':'+Number(!!detail);
+    const key=q.toArray().join(',');
     if(key!==tileKey){
      tileKey=key;
-     const sx=Math.round(q.x*ink.width),sy=Math.round((1-q.y-q.w)*ink.height),w=detail?.naturalWidth||Math.round(q.z*ink.width),h=detail?.naturalHeight||Math.round(q.w*ink.height);
+     const sx=Math.round(q.x*ink.width),sy=Math.round((1-q.y-q.w)*ink.height),w=Math.round(q.z*ink.width),h=Math.round(q.w*ink.height);
      focusTile.width=w;focusTile.height=h;
      const fc=focusTile.getContext('2d'),glyph=document.createElement('canvas');
      glyph.width=w;glyph.height=h;
      const gc=glyph.getContext('2d');
-     if(detail)gc.drawImage(detail,0,0);
-     else gc.drawImage(ink,sx,sy,w,h,0,0,w,h);
-     const edge=detail?3:2;
-     for(const [x,y] of [[-1,0],[1,0],[0,-1],[0,1],[-.7,-.7],[.7,.7],[-.7,.7],[.7,-.7]])fc.drawImage(glyph,Math.round(x*edge),Math.round(y*edge));
-     fc.globalCompositeOperation='source-in';fc.fillStyle='rgba(240,169,179,.55)';fc.fillRect(0,0,w,h);
+     gc.drawImage(ink,sx,sy,w,h,0,0,w,h);
+     for(const [x,y] of [[-2,0],[2,0],[0,-2],[0,2],[-1,-1],[1,1],[-1,1],[1,-1]])fc.drawImage(glyph,x,y);
+     fc.globalCompositeOperation='source-in';fc.fillStyle='#f0a9b3';fc.fillRect(0,0,w,h);
      gc.globalCompositeOperation='source-in';gc.fillStyle='#841a34';gc.fillRect(0,0,w,h);
      fc.globalCompositeOperation='source-over';fc.drawImage(glyph,0,0);
     }
     ctx.globalAlpha=focusU.opacity.value;ctx.setTransform(ux*DPR,uy*DPR,vx*DPR,vy*DPR,(cx-(ux+vx)*.5)*DPR,(cy-(uy+vy)*.5)*DPR);
-    ctx.imageSmoothingQuality='high';ctx.drawImage(focusTile,0,0,1,1);ctx.imageSmoothingQuality='low';
+    ctx.drawImage(focusTile,0,0,1,1);
    }
    ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=1;
    drawn=drawnNow;renderer.info.render.calls=1;renderer.info.render.words=drawnNow;renderer.info.render.inkDepth=nearCount.flatMap((n,i)=>[n,farCount[i]]);
