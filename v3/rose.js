@@ -1,6 +1,6 @@
 
 import * as T from './vendor/three.module.min.js';
-import {makePaperRenderer} from './paper.js?v=13-read';
+import {makePaperRenderer} from './paper.js?v=14-overview';
 import {decodePoseBytes} from './pose-codec.js?v=10';
 import {INK_CELL,depthShadeGLSL} from './ink-depth.js?v=8';
 
@@ -50,6 +50,7 @@ const inkVertex = vertexCommon + '\n' + [
 const inkFragment = `
 precision highp float; precision highp int;
 uniform sampler2D ink,nearInk;
+ uniform float overviewInk;
 uniform vec2 screenPixels;
 in vec2 uvInk; in vec3 tone; in float appear; in float eyeDepth; flat in float partKind;
 out vec4 pixel;
@@ -78,7 +79,11 @@ void main(){
  vec3 rich=clamp(mix(vec3(dot(tone,vec3(.25,.62,.13))),tone,1.04)*1.04,0.,1.);
  vec3 recess=mix(vec3(dot(tone,vec3(.25,.62,.13))),tone,.91)*.83;
  vec3 color=mix(rich,recess,shade);
- float stroke=smoothstep(mix(.15,.19,shade),.70,a)*appear*alpha;
+  // Recover thin front strokes at the narrower phone framing without
+  // bringing back recessed ink or green lettering behind the petals.
+  float front=(1.-smoothstep(.04,.54,max(shade,tucked)))*overviewInk;
+  float stroke=smoothstep(mix(.15,.19,shade)-.025*front,.70,a)*appear*alpha;
+  stroke=min(1.,stroke*(1.+.23*front));
  if(stroke<.012)discard;
  pixel=vec4(color,stroke);
 }
@@ -250,7 +255,7 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
  if(renderer && rows*d.frames.length>renderer.capabilities.maxTextureSize)throw new Error('This GPU cannot open the full flower.');
  inkMap.colorSpace=T.NoColorSpace;inkMap.minFilter=T.LinearMipmapLinearFilter;inkMap.magFilter=T.LinearFilter;inkMap.anisotropy=Math.min(12,renderer?.capabilities.getMaxAnisotropy()||1);inkMap.needsUpdate=true;
  const {g,candidates,totals,words,glyphs}=geometry(d,atlas,point);
- const U={poses:{value:poses},rows:{value:rows},f0:{value:0},f1:{value:0},blendPose:{value:0},timeline:{value:1},ink:{value:inkMap},chosen:{value:-1},lift:{value:0},quiet:{value:0},nearInk:{value:null},screenPixels:{value:new T.Vector2(1,1)}};
+ const U={poses:{value:poses},rows:{value:rows},f0:{value:0},f1:{value:0},blendPose:{value:0},timeline:{value:1},ink:{value:inkMap},chosen:{value:-1},lift:{value:0},quiet:{value:0},overviewInk:{value:0},nearInk:{value:null},screenPixels:{value:new T.Vector2(1,1)}};
  const field=renderer?makeInkField(renderer,U,g):null;
  // The visible scene has no surface meshes. The shader uses the ink field for soft contrast.
  const ink=new T.Mesh(g,new T.RawShaderMaterial({
@@ -312,6 +317,7 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
  const seedLook=new T.Vector3(seedCenter.x,seedCenter.y,seedCenter.z+.044);
  const spinCenter=()=>{group.position.copy(seedCenter).sub(vC.copy(seedCenter).applyQuaternion(group.quaternion));};
  const orbit={az:-.06,el:.48,zoom:1,pan:0}; const seed={az:0,pitch:0};
+ const touchPointer=matchMedia('(pointer: coarse)');
  const opts={reduced:matchMedia('(prefers-reduced-motion: reduce)').matches,inspect:new URLSearchParams(location.search).has('inspect')};
  let t=0,phase='seed',paused=false,mounted=true,readItem=null,readOn=false,nextAt=0,arrived=false,readQueue=[],activePointer=null,gesture=null,stamp=0,seedClock=0,currentWidth=0,currentHeight=0,readDelay=0,seedLock=null;
  let painted=false,cutToSeed=false,cutToOrbit=false,flight=null,lastPaint=null;
@@ -509,9 +515,13 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
    U.quiet.value=T.MathUtils.lerp(U.quiet.value,readItem?1:0,opts.reduced?1:1-Math.exp(-5*dt));
    if(phase!=='bloom')U.quiet.value=0;
   }
+  const phoneOverview=phase==='bloom'&&!readItem&&cam.aspect<.76&&touchPointer.matches;
+  const overviewTarget=Number(phoneOverview);
+  U.overviewInk.value=opts.reduced||phase!=='bloom'||readItem?.started?overviewTarget:
+   T.MathUtils.lerp(U.overviewInk.value,overviewTarget,1-Math.exp(-10*dt));
   // Static overview and paused growth should not repaint 33k glyphs each frame.
   const drawKey=[frame,cam.fov,...cam.position.toArray(),...cam.quaternion.toArray(),
-   ...group.position.toArray(),...group.quaternion.toArray(),U.quiet.value,U.chosen.value,U.lift.value,Number(focus.visible),
+   ...group.position.toArray(),...group.quaternion.toArray(),U.quiet.value,U.overviewInk.value,U.chosen.value,U.lift.value,Number(focus.visible),
    ...(focus.visible?[...focus.position.toArray(),...focus.quaternion.toArray(),focus.scale.x,focusU.opacity.value]:[])];
   if(landed||takeoff||!lastPaint||drawKey.length!==lastPaint.length||drawKey.some((n,i)=>Math.abs(n-lastPaint[i])>.00005)){
    cam.updateProjectionMatrix();field?.sample(group,cam);
@@ -583,7 +593,7 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
  requestAnimationFrame(paint);
  return {start,reset,skip:()=>goHome('settling',true),select,overview:()=>goHome('returning'),zoomBy,spin,
   pause:()=>{if(phase!=='growing')return false;paused=!paused;return paused;},get phase(){return phase;},get reading(){return readOn;}, words,glyphs,
-  readLanguages:[...choosePool.keys()],inspect:()=>({phase,t,read:readItem?.p.q.name,word:readItem?.p.q.phrase,onSurface:!!readItem,focusVisible:focus.visible,focusSource:focus.visible?(focusU.image?'detail':'atlas'):null,focusBounds:focus.visible?focusCorners():null,lift:readItem?.amount??0,seedOpacity:1-ease((U.timeline.value-119)/72),totals,words,glyphs,modelTurns:group.rotation.z,cam:[...cam.position.toArray()],scene:renderer.info.render}),
+  readLanguages:[...choosePool.keys()],inspect:()=>({phase,t,read:readItem?.p.q.name,word:readItem?.p.q.phrase,onSurface:!!readItem,focusVisible:focus.visible,overviewInk:U.overviewInk.value,focusSource:focus.visible?(focusU.image?'detail':'atlas'):null,focusBounds:focus.visible?focusCorners():null,lift:readItem?.amount??0,seedOpacity:1-ease((U.timeline.value-119)/72),totals,words,glyphs,modelTurns:group.rotation.z,cam:[...cam.position.toArray()],scene:renderer.info.render}),
  };
 }
 

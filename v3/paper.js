@@ -101,7 +101,10 @@ export function makePaperRenderer(canvas,d,raw,ink,g,U,focus,focusU,group,scene)
       if(k>0&&k<5&&nearestKind[cell]===5)hiddenByPetal+=weight;
     }
     shade=softContrast(shade);
-    alpha*=Math.min(inkOpacity(shade,false),inkOpacity(softContrast(hiddenByPetal),true));
+    const tucked=softContrast(hiddenByPetal);
+    alpha*=Math.min(inkOpacity(shade,false),inkOpacity(tucked,true));
+    const front=(1-smooth((Math.max(shade,tucked)-.04)/.50))*U.overviewInk.value;
+    alpha=Math.min(.98,alpha*(1+.23*front));
     if(shade>.55)farCount[k]++;else nearCount[k]++;
     if(alpha<.013)continue;
     if(alpha!==prevAlpha){ctx.globalAlpha=alpha;prevAlpha=alpha;}

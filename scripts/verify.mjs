@@ -75,7 +75,7 @@ for(const z of [.20,1,5]){
  assert(inkOpacity(depthShade(z,z-.16),true)<inkOpacity(depthShade(z,z-.16),false),'petals suppress any foliage layered behind them');
 }
 assert(app.includes("new T.Points(a,")&&app.includes("field?.sample(group,cam)"));
-assert(paper.includes("nearestKind[cell]===5")&&paper.includes("inkOpacity(softContrast(hiddenByPetal),true)"));
+assert(paper.includes("nearestKind[cell]===5")&&paper.includes("const tucked=softContrast(hiddenByPetal)")&&paper.includes("inkOpacity(tucked,true)"));
 console.log('Verified view-aware ink falloff: unobstructed, layered, and green-behind-petal cases.');
 
 assert(Math.abs(inkBlend(.001)-inkBlend(0))<.00001,'no hard contrast shift at pixel cell edge');
