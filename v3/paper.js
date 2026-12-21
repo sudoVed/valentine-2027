@@ -2,9 +2,12 @@
 import * as T from './vendor/three.module.min.js';
 import {INK_CELL,depthShade,inkOpacity,inkBlend,softContrast} from './ink-depth.js?v=16-ink';
 
+import {escapeInk} from './replay-ink.js?v=32-clean';
+import {seedMotion} from './seed-ink.js';
+
 // Same baked surfaces and phrase anchors as WebGL. Browser-safe renderer for
 // devices that don't provide a WebGL context (including the QA browser).
-export function makePaperRenderer(canvas,d,raw,ink,g,U,focus,focusU,group,scene){
+export function makePaperRenderer(canvas,d,raw,ink,g,U,focus,focusU,group){
  const ctx=canvas.getContext('2d',{alpha:true,desynchronized:true});
  if(!ctx)throw new Error('No supported canvas renderer');
  const bank=['#642b21','#234d37','#205838','#693f30','#335640','#a51b47','#356c47',
@@ -24,18 +27,17 @@ export function makePaperRenderer(canvas,d,raw,ink,g,U,focus,focusU,group,scene)
   kk[j]=org[i]+l*w+k;ww[j]=w;su[j]=x-k;sv[j]=y-l;
   rects[i]=tx[i]*ink.width*ratio;rects[i+1]=(1-tx[i+1]-tx[i+3])*ink.height*ratio;rects[i+2]=tx[i+2]*ink.width*ratio;rects[i+3]=tx[i+3]*ink.height*ratio;
  }
- // Nearest actual *letter* in each 5px group, used only to shade distant
+ // Nearest actual *letter* in each screen cell, used only to shade distant
  // lettering. There is no paint/depth buffer for petals, stem, leaves or seed.
- const NWORDS=g.instanceCount, sample=new Float32Array(8*NWORDS), samples=new Int32Array(NWORDS);
+ const NWORDS=g.instanceCount, freeInk=new Float32Array(NWORDS), sample=new Float32Array(8*NWORDS), samples=new Int32Array(NWORDS);
  const tileSize=INK_CELL;
- let W=1,H=1,DPR=1,last=0,drawn=0,TW=1,TH=1,near=new Float32Array(1),nearestKind=new Uint8Array(1);
+ const seedShift=new Float32Array(6),screenShift=new Float32Array(6),routes=g.getAttribute('escapeRoute').array; let W=1,H=1,DPR=1,last=0,drawn=0,TW=1,TH=1,near=new Float32Array(1),nearestKind=new Uint8Array(1);
  const M=new T.Matrix4(),pv=new T.Vector3(),pu=new T.Vector3(),pd=new T.Vector3();
  function dimensions(w,h){
   W=w;H=h;canvas.width=Math.round(w*DPR);canvas.height=Math.round(h*DPR);
   TW=Math.ceil(w/tileSize);TH=Math.ceil(h/tileSize);near=new Float32Array(TW*TH);nearestKind=new Uint8Array(TW*TH);
  }
  const renderer={
-  capabilities:{maxTextureSize:8192,getMaxAnisotropy:()=>1},
   setPixelRatio(v){DPR=Math.min(v,1.35);},setClearColor(){},setSize:dimensions,info:{render:{fallback:'projected phrase quads'}},
   render(_s,cam,force=false){
    const now=performance.now();if(!force&&now-last<31&&drawn)return false;last=now;
@@ -53,7 +55,7 @@ export function makePaperRenderer(canvas,d,raw,ink,g,U,focus,focusU,group,scene)
     X[i]=W*.5+(m[0]*x+m[4]*y+m[8]*z+m[12])*q;
     Y[i]=H*.5-(m[1]*x+m[5]*y+m[9]*z+m[13])*q;
    }
-   const frame=U.timeline.value;
+   const frame=U.timeline.value, replayAlpha=U.replayAlpha.value,escapeT=U.escapeT.value,seedForm=U.seedForm.value;
    ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,canvas.width,canvas.height);ctx.imageSmoothingEnabled=true;
    let drawnNow=0, prevAlpha=-1,count=0;near.fill(Infinity);
    const nearCount=[0,0,0,0,0,0],farCount=[0,0,0,0,0,0];
@@ -61,28 +63,47 @@ export function makePaperRenderer(canvas,d,raw,ink,g,U,focus,focusU,group,scene)
     const i=4*j;
     if(frame<st[i]-1||frame>st[i+1]+2)continue;
     const a=kk[j],b=a+1,c=a+ww[j],e=c+1,u=su[j],v=sv[j];
-    const px=((1-u)*X[a]+u*X[b])*(1-v)+((1-u)*X[c]+u*X[e])*v;
-    const py=((1-u)*Y[a]+u*Y[b])*(1-v)+((1-u)*Y[c]+u*Y[e])*v;
-    if(px< -15||py< -15||px>W+15||py>H+15)continue;
-    const pz=((1-u)*Z[a]+u*Z[b])*(1-v)+((1-u)*Z[c]+u*Z[e])*v;
+    let px=((1-u)*X[a]+u*X[b])*(1-v)+((1-u)*X[c]+u*X[e])*v;
+    let py=((1-u)*Y[a]+u*Y[b])*(1-v)+((1-u)*Y[c]+u*Y[e])*v;
+    let pz=((1-u)*Z[a]+u*Z[b])*(1-v)+((1-u)*Z[c]+u*Z[e])*v;
     if(pz<.01)continue;
     const k=org[i+3];
     const fw=an[i+2]*2*(org[i+1]-1),fh=an[i+3]*2*(org[i+2]-1);
     let ux=((X[b]-X[a])*(1-v)+(X[e]-X[c])*v)*fw,uy=((Y[b]-Y[a])*(1-v)+(Y[e]-Y[c])*v)*fw;
     let vx=((X[c]-X[a])*(1-u)+(X[e]-X[b])*u)*fh,vy=((Y[c]-Y[a])*(1-u)+(Y[e]-Y[b])*u)*fh;
     if(ux<0){ux=-ux;uy=-uy;} if(vy<0){vx=-vx;vy=-vy;}
+    let free=0,formingAlpha=1;
+    if(k===0&&seedForm<1){
+     const [dx,dy,dz,roll,size,visible]=seedMotion(seedShift,j,seedForm,pz,U.viewTan.value,U.viewAspect.value,(px-W*.5)*pz/scale,(H*.5-py)*pz/scale);
+     if(visible<.012)continue;
+     const zNew=pz-dz,q=scale/zNew;
+     px=W*.5+(px-W*.5)*pz/zNew+dx*q;py=H*.5+(py-H*.5)*pz/zNew-dy*q;
+     const f=size*pz/zNew,c0=Math.cos(roll)*f,s0=-Math.sin(roll)*f;
+     [ux,uy]=[c0*ux-s0*uy,s0*ux+c0*uy];[vx,vy]=[c0*vx-s0*vy,s0*vx+c0*vy];
+     pz=zNew;formingAlpha=visible;
+    }else if(escapeT>0&&routes[i+1]>0&&escapeT>=routes[i]){
+     if(escapeT-routes[i]>=routes[i+1])continue;
+     const [x,y,newDepth,blend,roll,size]=escapeInk(screenShift,(px-W*.5)*pz/scale,(H*.5-py)*pz/scale,pz,U.viewTan.value,U.viewAspect.value,routes[i],routes[i+1],routes[i+2],routes[i+3],escapeT);
+     px=W*.5+x*scale/newDepth;py=H*.5-y*scale/newDepth;
+     const width=Math.hypot(ux,uy),height=Math.max(.46,Math.hypot(vx,vy));
+     const qs=size*pz/newDepth;
+     const c0=Math.cos(roll)*qs,s0=-Math.sin(roll)*qs;
+     ux+=(width-ux)*blend;uy*=1-blend;vx*=1-blend;vy+=(height-vy)*blend;
+     [ux,uy]=[c0*ux-s0*uy,s0*ux+c0*uy];[vx,vy]=[c0*vx-s0*vy,s0*vx+c0*vy];pz=newDepth;free=blend;
+    }
+    if(px< -15||py< -15||px>W+15||py>H+15)continue;
     if(Math.abs(ux*vy-uy*vx)<(k===0?.012:.044))continue;
     let alpha=k===0?.94:smooth((frame-st[i]+1)/6)*.84;
     if(st[i+1]<500)alpha*=1-smooth((frame-119)/72);
     if(j===U.chosen.value)alpha*=1-U.lift.value;
-    alpha*=1-U.quiet.value*.71;
+    alpha*=formingAlpha*(1-U.quiet.value*.71)*replayAlpha*(1-free*(routes[i+3]>0?.21:.41));
     if(alpha<.012)continue;
-    const m=j*8;
-    sample[m]=px;sample[m+1]=py;sample[m+2]=ux;sample[m+3]=uy;
-    sample[m+4]=vx;sample[m+5]=vy;sample[m+6]=pz;sample[m+7]=alpha;
+    const sampleAt=j*8;
+    sample[sampleAt]=px;sample[sampleAt+1]=py;sample[sampleAt+2]=ux;sample[sampleAt+3]=uy;
+    sample[sampleAt+4]=vx;sample[sampleAt+5]=vy;sample[sampleAt+6]=pz;sample[sampleAt+7]=alpha; freeInk[j]=free;
     samples[count++]=j;
     const ix=Math.floor(px/tileSize),iy=Math.floor(py/tileSize);
-    if(alpha>.16&&ix>=0&&ix<TW&&iy>=0&&iy<TH&&pz<near[iy*TW+ix]){const j=iy*TW+ix;near[j]=pz;nearestKind[j]=k;}
+    if(free<.1&&alpha>.16&&ix>=0&&ix<TW&&iy>=0&&iy<TH&&pz<near[iy*TW+ix]){const j=iy*TW+ix;near[j]=pz;nearestKind[j]=k;}
    }
    for(let a=0;a<count;a++){
     const j=samples[a],i=j*4,m=j*8;
@@ -100,8 +121,8 @@ export function makePaperRenderer(canvas,d,raw,ink,g,U,focus,focusU,group,scene)
       shade+=weight;
       if(k>0&&k<5&&nearestKind[cell]===5)hiddenByPetal+=weight;
     }
-    shade=softContrast(shade);
-    const tucked=softContrast(hiddenByPetal);
+    shade=softContrast(shade)*(1-freeInk[j])*(k===0?smooth((seedForm-.69)/.31):1);
+    const tucked=softContrast(hiddenByPetal)*(1-freeInk[j]);
     alpha*=Math.min(inkOpacity(shade,false),inkOpacity(tucked,true));
     const front=(1-smooth((Math.max(shade,tucked)-.04)/.50))*U.overviewInk.value;
     const added=(1-Math.max(shade,tucked))*(k>0&&k<5?.15:.12);

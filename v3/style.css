@@ -8,13 +8,15 @@ button:active,button[aria-expanded=true]{background:#f4d5df;border-color:#b36d87
 button:focus-visible,input:focus-visible,a:focus-visible,#world:focus-visible{outline:2px solid #9a3055;outline-offset:3px}
 .primary{font-weight:650;background:#8d284b;color:#fff5f4;border-color:#842343;min-width:100px}.primary:active{background:#73213d;color:#fff5f4}
 @media(hover:hover) and (pointer:fine){button:hover{background:#f4d5df;border-color:#b36d87}.primary:hover{background:#73213d;color:#fff5f4}}
+[data-await-growth-pointer] #play-tools button:not(:active){background:#fff4f3de;border-color:var(--edge)}
 .intro,.bloom-caption{position:absolute;left:15px;right:15px;top:clamp(76px,15vh,159px);text-align:center;pointer-events:none;text-shadow:0 3px 35px #fff5ee}
 .intro h1,.bloom-caption h2{font:400 clamp(46px,7.5vw,112px)/.87 Georgia,"Times New Roman",serif;letter-spacing:-.072em;margin:0;}
 .bloom-caption p{margin:15px 0 0;color:var(--dim);font-size:.95rem}
 .bloom-caption{top:clamp(28px,8vh,100px);left:clamp(18px,4vw,76px);right:auto;text-align:left;max-width:24vw}
 .bloom-caption h2{font-size:clamp(36px,4.6vw,82px)}.bloom-caption h2 span{color:var(--rose)}
 .bloom-caption p{margin-top:10px}
-.controls{position:absolute;z-index:2;bottom:max(40px,calc(env(safe-area-inset-bottom) + 26px));left:50%;width:min(100% - 18px,720px);transform:translateX(-50%);pointer-events:none;text-align:center}
+.controls{position:absolute;z-index:2;bottom:max(40px,calc(env(safe-area-inset-bottom) + 26px));left:50%;width:min(100% - 18px,720px);transform:translateX(-50%);pointer-events:none;text-align:center;display:grid;grid-template-columns:minmax(0,1fr)}
+.controls>.toolset{grid-area:3/1;width:100%}
 .controls button,.controls input{pointer-events:auto}.toolset{display:flex;justify-content:center;align-items:center;gap:8px;flex-wrap:wrap}
 #load{color:var(--dim);margin:0 0 10px;font-size:.9rem;text-shadow:0 2px 12px #fff5ee}#load:empty{display:none}
 .reader{position:relative;width:min(100%,600px);margin:0 auto 10px;text-align:center;padding:0 12px;pointer-events:none;overflow-wrap:anywhere;text-shadow:0 1px 7px #fff5ee}
@@ -40,8 +42,6 @@ button:focus-visible,input:focus-visible,a:focus-visible,#world:focus-visible{ou
 :is([data-phase=settling],[data-phase=returning]) #world{cursor:default}
 :is([data-phase=settling],[data-phase=returning]) .bloom-caption{opacity:var(--caption-alpha,0);transform:translateY(var(--caption-offset,0))}
 [data-phase=settling] #bloom-tools{opacity:var(--tools-alpha,0);transform:translateY(var(--tools-offset,0))}
-[data-phase=settling] .controls{display:grid}
-[data-phase=settling] .controls>div{grid-area:1/1}
 [data-phase=settling] #play-tools,[data-phase=returning] .reader{opacity:var(--old-alpha,0)}
 
 #bloom-tools #read{min-inline-size:7.5rem}
@@ -60,3 +60,8 @@ button:focus-visible,input:focus-visible,a:focus-visible,#world:focus-visible{ou
 
 [data-phase=bloom] .bloom-caption{transition:opacity .2s ease}
 [data-phase=bloom]:has(#world[data-close-view]) .bloom-caption{opacity:0}
+[data-phase=replaying] #world,[data-phase=forming] #world{cursor:default}
+@media(prefers-reduced-motion:no-preference){
+ [data-phase=forming] :is(.intro,#seed-tools){animation:seed-return .45s ease both}
+ @keyframes seed-return{from{opacity:0}to{opacity:1}}
+}

@@ -4,13 +4,22 @@ This is the third Valentine's site I've made. I liked the idea of a rose made ou
 
 [Try it here](https://sudoved.github.io/valentine-2027/)
 
-You can turn the rose around once it's grown. My favorite bit is **Read**: the camera finds a line on one of the petals, and the words lift off it. You can also pick a language yourself.
+You can turn the rose around once it's grown. My favorite bit is **Read**: the camera finds a line on one of the petals, and the words lift off it. You can also pick a language yourself. Replay pulls the lettering off the rose and brings back the seed.
 
 The growth animation was baked in Blender. Three.js places the text on the animated shapes, but the shapes themselves aren't drawn. The **32,800** on screen counts all the places a phrase is printed, not 32,800 translations. The list is in [`v3/phrases.tsv`](v3/phrases.tsv): 149 language entries and 146 distinct written phrases.
 
 ### Run it locally
 
-With Node.js 22 or newer, run `npm run dev` and open [localhost:4173](http://127.0.0.1:4173/). No `npm install`. Run `npm test` for the asset and search checks. Three.js's license is [here](v3/vendor/THREE-LICENSE.txt).
+With Node.js 22 or newer, run `npm run dev` and open [localhost:4173](http://127.0.0.1:4173/). No `npm install`. Run `npm test` to check the assets, phrase placement, search, and Replay timing. Three.js's license is [here](v3/vendor/THREE-LICENSE.txt).
+
+### Where the code lives
+
+- [rose.js](v3/rose.js): growth, camera, gestures, Read, and Replay.
+- [ink-model.js](v3/ink-model.js): baked poses and where each character or phrase sits.
+- [ink-webgl.js](v3/ink-webgl.js) and [paper.js](v3/paper.js): WebGL and the Canvas fallback.
+- [replay-ink.js](v3/replay-ink.js) and [seed-ink.js](v3/seed-ink.js): motion shared by the two renderers.
+
+The fallback is available at [localhost:4173/?paper](http://127.0.0.1:4173/?paper) for testing.
 
 ### Bonus: things that fought back
 

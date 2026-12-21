@@ -1,244 +1,19 @@
 
 import * as T from './vendor/three.module.min.js';
-import {makePaperRenderer} from './paper.js?v=16-ink';
+import {makePaperRenderer} from './paper.js?v=35-review';
 import {decodePoseBytes} from './pose-codec.js?v=10';
-import {INK_CELL,depthShadeGLSL,overviewInkStrength} from './ink-depth.js?v=16-ink';
+import {overviewInkStrength} from './ink-depth.js?v=16-ink';
 
-const TEXW = 1024, WORDS = 32800, SEED_GLYPHS = 1136;
-const disappearing = o=>o.kind==='seed'||o.name.includes('Emergence collar');
+import {REPLAY_SECONDS,REPLAY_SEED_AT,REPLAY_LANGUAGES,phraseRoute,petalLayer,petalLaunch,stalkLaunch} from './replay-ink.js?v=32-clean';
+
+import {SEED_FORM_SECONDS} from './seed-ink.js';
+
+import {clamp,ease,random,makePoseTable,makeInkGeometry} from './ink-model.js?v=35-review';
+import {makeInkField,makeInkMesh,makeReadMesh} from './ink-webgl.js';
+
 const seedShotAim = new T.Vector3(-.056,.020,-.045);
-const kindID = {seed:0, stem:1, leaf:2, thorn:3, calyx:4, petal:5};
-const P = Math.PI;
+const READ_INTERVAL_MS=4400;
 const wrapAngle = a=>Math.atan2(Math.sin(a),Math.cos(a));
-const clamp = (x,l=0,h=1)=>Math.max(l,Math.min(h,x));
-const ease = x=>{x=clamp(x);return x*x*(3-2*x)};
-const random = seed=>()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296};
-const quad = ()=>{const g=new T.InstancedBufferGeometry();g.setAttribute('position',new T.BufferAttribute(new Float32Array([-1,-1,0,1,-1,0,-1,1,0,1,1,0]),3));g.setIndex([0,1,2,2,1,3]);return g};
-
-const vertexCommon = [
- 'precision highp float; precision highp int;',
- 'uniform highp sampler2D poses; uniform int rows; uniform int f0; uniform int f1; uniform float blendPose; uniform float timeline;',
- 'uniform mat4 modelMatrix; uniform mat4 viewMatrix; uniform mat4 projectionMatrix; uniform vec3 cameraPosition;',
- 'vec3 pt(int k,int f){return texelFetch(poses,ivec2(k%1024,k/1024+f*rows),0).xyz;}',
- 'vec3 vertexAt(int k){return mix(pt(k,f0),pt(k,f1),blendPose);}',
- 'vec3 surface(vec4 o,vec2 uv){vec2 m=clamp(uv,0.,1.)*(o.yz-1.); ivec2 k=ivec2(min(floor(m),o.yz-2.)); vec2 f=m-vec2(k); int i=int(o.x)+k.y*int(o.y)+k.x; int s=int(o.y); return mix(mix(vertexAt(i),vertexAt(i+1),f.x),mix(vertexAt(i+s),vertexAt(i+s+1),f.x),f.y);}',
-].join('\n');
-
-const inkVertex = vertexCommon + '\n' + [
- 'in vec3 position; in vec4 organ; in vec4 anchor; in vec4 tile; in vec4 stage; in vec2 shade; out vec2 uvInk; out vec3 tone; out float appear; out float eyeDepth; flat out float partKind; uniform float chosen; uniform float lift; uniform float quiet;',
- 'void main(){',
- ' vec2 q=anchor.xy; vec2 wh=anchor.zw; vec3 c=surface(organ,q); vec3 u=surface(organ,q+vec2(.004,0.))-surface(organ,q-vec2(.004,0.)); vec3 v=surface(organ,q+vec2(0.,.004))-surface(organ,q-vec2(0.,.004));',
- ' vec3 n=normalize(cross(u,v)+vec3(0.,0.,1e-12)); vec3 p=surface(organ,q+position.xy*wh); vec3 wn=normalize(mat3(modelMatrix)*n); vec3 wc=(modelMatrix*vec4(c,1.)).xyz;',
- ` float facing=dot(wn,normalize(cameraPosition-wc)); float front=sign(facing); float shy=abs(facing);
- vec3 lightN=wn*(2.*smoothstep(-.30,.30,facing)-1.);`,
- ' float xdir=sign((viewMatrix*modelMatrix*vec4(u,0.)).x); float ydir=sign((viewMatrix*modelMatrix*vec4(v,0.)).y);',
- ' vec2 soft=vec2(position.x*xdir,position.y*ydir); if(stage.w>.5)soft=vec2(soft.y,-soft.x); uvInk=tile.xy+(.5+.5*soft)*tile.zw;',
- ' float k=organ.w; vec3 rgb=vec3(.12,.34,.22); if(k==0.)rgb=vec3(.42,.18,.12); if(k==3.)rgb=vec3(.45,.27,.20);',
- ' if(k==1.)rgb=vec3(.13,.31,.21); if(k==2.)rgb=mix(vec3(.12,.35,.23),vec3(.23,.46,.28),stage.z); if(k==4.)rgb=vec3(.20,.36,.23);',
- ` float diffuse=clamp(.30+dot(lightN,normalize(vec3(-.63,-.54,1.2))),0.,1.);
- float bright=.75+.25*diffuse;
- if(k==5.){
-   vec3 base=mix(vec3(.43,.045,.16),vec3(.71,.09,.25),shade.y);
-   vec3 tip=mix(vec3(.65,.13,.29),vec3(.83,.27,.42),diffuse);
-   rgb=mix(base,tip,shade.x*.38);
-   bright=.79+.21*diffuse;
- }`,
- ' tone=rgb*bright; float fade=stage.y<500.?1.-smoothstep(119.,191.,timeline):1.; appear=fade*(k==0.?1.:smoothstep(stage.x-1.,stage.x+5.,timeline))*mix(.80,1.,shy)*(1.-quiet*.71); if(float(gl_InstanceID)==chosen)appear*=1.-lift;',
- ' p+=n*front*mix(.0020,.0013,float(k==0.)); vec4 qView=viewMatrix*modelMatrix*vec4(p,1.); eyeDepth=-qView.z; partKind=k; gl_Position=projectionMatrix*qView;',
- '}'
-].join('\n');
-const inkFragment = `
-precision highp float; precision highp int;
-uniform sampler2D ink,nearInk;
- uniform float overviewInk;
-uniform vec2 screenPixels;
-in vec2 uvInk; in vec3 tone; in float appear; in float eyeDepth; flat in float partKind;
-out vec4 pixel;
-`+depthShadeGLSL+`
-void main(){
- float a=texture(ink,uvInk).a;
- if(a<.014||appear<.012)discard;
- ivec2 size=textureSize(nearInk,0);
- vec2 at=gl_FragCoord.xy/screenPixels*vec2(size)-.5;
- ivec2 cell=ivec2(floor(at));
- vec2 f=smoothstep(vec2(0.),vec2(1.),fract(at));
- float shade=0., petalShade=0.;
- for(int y=0;y<2;y++)for(int x=0;x<2;x++){
-  ivec2 p=cell+ivec2(x,y);
-  if(any(lessThan(p,ivec2(0)))||any(greaterThanEqual(p,size)))continue;
-  vec4 sampleInk=texelFetch(nearInk,p,0);
-  if(sampleInk.a<.5)continue;
-  float n=(sampleInk.r+sampleInk.g/255.)*16.;
-  float w=(x==0?1.-f.x:f.x)*(y==0?1.-f.y:f.y);
-  float strength=w*depthShade(eyeDepth,n,0.);
-  shade+=strength;petalShade+=strength*sampleInk.b;
- }
- shade=softContrast(shade);
- float tucked=partKind>0.&&partKind<5.?softContrast(petalShade):0.;
- float alpha=min(inkOpacity(shade,0.),inkOpacity(tucked,1.));
- vec3 rich=clamp(mix(vec3(dot(tone,vec3(.25,.62,.13))),tone,1.04)*1.04,0.,1.);
- vec3 recess=mix(vec3(dot(tone,vec3(.25,.62,.13))),tone,.86);
- vec3 color=mix(rich,recess,shade);
-  // Recover thin front strokes at a distance without
-  // bringing back recessed ink or green lettering behind the petals.
-  float front=(1.-smoothstep(.04,.54,max(shade,tucked)))*overviewInk;
-  float mask=smoothstep(mix(.072,.16,shade)-.025*front,.52,a);
-  float foliage=float(partKind>0.&&partKind<5.);
-  // Bring out small green strokes without lifting anything hidden by petals.
-  mask=mix(mask,sqrt(mask),max(1.-shade,front)*mix(.52,.78,foliage));
-  float stroke=min(1.,mask*(1.22+.35*front))*appear*alpha;
- if(stroke<.012)discard;
- pixel=vec4(color,stroke);
-}
-`;
-
-const anchorVertex=vertexCommon+`
-in vec4 organ; in vec4 anchor; in vec4 stage;
-out float eyeDepth; flat out float isPetal;
-uniform float chosen,lift;
-void main(){
- vec3 p=surface(organ,anchor.xy);
- vec4 view=viewMatrix*modelMatrix*vec4(p,1.);
- eyeDepth=-view.z; isPetal=float(organ.w==5.);
- float age=smoothstep(stage.x-1.,stage.x+5.,timeline);
- float fade=stage.y<500.?1.-smoothstep(119.,191.,timeline):1.;
- if(organ.w==0.)age=1.;
- if(float(gl_VertexID)==chosen)age*=1.-lift;
- if(eyeDepth<.01||age*fade<.25){gl_Position=vec4(3.,3.,3.,1.);gl_PointSize=1.;return;}
- gl_Position=projectionMatrix*view;
- gl_PointSize=1.65;
-}
-`;
-const anchorFragment=`
-precision highp float;
-in float eyeDepth; flat in float isPetal; out vec4 sampleInk;
-void main(){
- if(length(gl_PointCoord-.5)>.55)discard;
- float z=clamp(eyeDepth/16.,0.,.9999);
- vec2 d=fract(z*vec2(1.,255.));d.x-=d.y/255.;
- sampleInk=vec4(d,isPetal,1.);
-}
-`;
-
-// Small offscreen map of ink anchors. Its color/depth are never composited into
-// the page: the final scene draws only alpha-masked letter strokes.
-function makeInkField(renderer,U,style){
- const target=new T.WebGLRenderTarget(1,1,{minFilter:T.NearestFilter,magFilter:T.NearestFilter,depthBuffer:true,stencilBuffer:false});
- target.texture.generateMipmaps=false;
- const a=new T.BufferGeometry(),n=style.instanceCount;
- a.setAttribute('position',new T.BufferAttribute(new Float32Array(n*3),3));
- for(const key of ['organ','anchor','stage']){
-  const src=style.getAttribute(key);
-  a.setAttribute(key,new T.BufferAttribute(src.array,src.itemSize));
- }
- const scene=new T.Scene();
- const anchors=new T.Points(a,new T.RawShaderMaterial({
-  uniforms:U,glslVersion:T.GLSL3,depthTest:true,depthWrite:true,transparent:false,
-  vertexShader:anchorVertex,fragmentShader:anchorFragment
- }));
- anchors.frustumCulled=false;scene.add(anchors);
- U.nearInk.value=target.texture;
- return {
-  resize(w,h){target.setSize(Math.max(1,Math.ceil(w/INK_CELL)),Math.max(1,Math.ceil(h/INK_CELL)));renderer.getDrawingBufferSize(U.screenPixels.value);},
-  sample(group,camera){
-   anchors.position.copy(group.position);anchors.quaternion.copy(group.quaternion);
-   renderer.setRenderTarget(target);
-   renderer.render(scene,camera);
-   renderer.setRenderTarget(null);
-  }
- };
-}
-export const inkShadersForTest=()=>[inkVertex,inkFragment,anchorVertex,anchorFragment];
-
-function samplers(data, raw) {
- let {frames,count,unit}=data;
- const rows=Math.ceil(count/TEXW), step=TEXW*rows, float=new Float32Array(step*frames.length*4);
- for(let k=0;k<frames.length;k++){
-  let to=k*step*4,from=k*count*3;
-  for(let j=0;j<count;j++,to+=4,from+=3){float[to]=raw[from]*unit;float[to+1]=raw[from+1]*unit;float[to+2]=raw[from+2]*unit;}
- }
- const poses=new T.DataTexture(float,TEXW,rows*frames.length,T.RGBAFormat,T.FloatType);
- poses.minFilter=poses.magFilter=T.NearestFilter;poses.needsUpdate=true;
- function point(o,u,v,out=new T.Vector3()){
-  const x=clamp(u)*(o.w-1), y=clamp(v)*(o.h-1), i=Math.min(Math.floor(x),o.w-2),j=Math.min(Math.floor(y),o.h-2);
-  const fx=x-i, fy=y-j,k=((frames.length-1)*count+o.o+j*o.w+i)*3, st=o.w*3;
-  for(let d=0;d<3;d++){
-   const a=raw[k+d]+(raw[k+3+d]-raw[k+d])*fx;
-   const b=raw[k+st+d]+(raw[k+st+3+d]-raw[k+st+d])*fx;
-   out.setComponent(d,(a+(b-a)*fy)*unit);
-  }
-  return out;
- }
- return {poses,rows,point};
-}
-function surfaceStats(m,point){
- let A=0,wu=0,hv=0;
- const p=new T.Vector3(),q=new T.Vector3(),r=new T.Vector3();
- for(let i=0;i<7;i++) for(let j=0;j<7;j++){
-  const u=i/7,v=j/7;
-  point(m,u,v,p);point(m,u+1/7,v,q).sub(p);point(m,u,v+1/7,r).sub(p);
-  wu+=q.length();hv+=r.length();A+=q.cross(r).length();
- }
- return {A:Math.max(A,.0001),wu:wu/7,hv:hv/7};
-}
-function geometry(d,atlas,point) {
- const g=quad(), O=[],A=[],C=[],S=[],L=[],candidates=[], totals={};
- const ran=random(14022027), things=d.objects.map((o,i)=>({...o,idx:i,...surfaceStats(o,point)}));
- const weights={petal:1.03,leaf:2.65,stem:3.95,calyx:2.05,thorn:2.4};
- const surfaces=things.filter(o=>o.kind!=='seed');
- const sum=surfaces.reduce((n,o)=>n+(o.weight=o.A**.79*(weights[o.kind]??1)),0);
- let remain=WORDS, phraseIx=0;
- const order=atlas.phrases.map((p,i)=>i);
- for(let i=order.length-1;i>0;i--){const j=Math.floor(ran()*(i+1));[order[i],order[j]]=[order[j],order[i]];}
- const add=(o,u,v,du,dv,q,lang,vertical)=>{
-  const id=S.length/4; totals[o.kind]=(totals[o.kind]||0)+1;
-  O.push(o.o,o.w,o.h,kindID[o.kind]); A.push(u,v,du,dv); C.push(...q.uv);
-  const inkJitter=ran();S.push(o.on,disappearing(o)?191:o.off,inkJitter,+vertical);
-  // Tip and curled sides are picked out with brighter *letters*, not a filled surface.
-  const scallop=.028*Math.sin(9*u+o.idx*1.64);
-  const rim=Math.max(ease((v-.53+scallop)/.45),.43*ease((Math.abs(2*u-1)-.52)/.46)*ease((v-.22)/.48));
-  const mid=.46+.30*Math.sin(o.idx*2.151)+.19*inkJitter;
-  L.push(rim,mid);
-  if(o.kind==='petal' && u>.16 && u<.84 && v>.59 && v<.88) {
-   const tier=Number(o.name.match(/(\d+)\s*•/)?.[1])||2;
-   if(tier<=3){const p={o,u,v,du,dv,q,lang,tier,id}; candidates.push(p);}
-  }
- };
- for(let k=0;k<things.length;k++){
-   const o=things[k], seed=o.kind==='seed';
-   let target=seed?SEED_GLYPHS:(o===surfaces.at(-1)?remain:Math.floor(WORDS*o.weight/sum));
-   if(!seed)remain-=target;
-   if(target===0)continue;
-   const vertical=o.kind==='stem'&&!disappearing(o);
-   const approx=seed?.87:vertical?.27:3.05;
-   const nr=Math.max(1,Math.round(Math.sqrt(target*approx*o.hv/Math.max(o.wu,.01))));
-   const p0=new T.Vector3(),p1=new T.Vector3(),p2=new T.Vector3();
-   for(let r=0,idx=0;r<nr;r++){
-    const nc=Math.floor(target/nr)+(r<target%nr?1:0);if(!nc)continue;
-    const v=(r+.5)/nr, skew=(r%2-.48)*.48;
-    for(let j=0;j<nc;j++,idx++){
-     const u=clamp((j+.5+skew)/nc,.0009,.9991);
-     const lang=seed?-1:order[phraseIx++%order.length];
-     const q=seed?atlas.glyphs[Math.floor(ran()*atlas.glyphs.length)]:atlas.phrases[lang];
-     point(o,u,v,p0);
-     const su=Math.max(.008,point(o,Math.min(.9999,u+.008),v,p1).distanceTo(p0)/.008);
-     const sv=Math.max(.008,point(o,u,Math.min(.9999,v+.008),p2).distanceTo(p0)/.008);
-     const ratio=vertical?1/q.ratio:q.ratio;
-     const half=Math.min(.495/nc*su/ratio,.51/nr*sv);
-     const scale=seed?1.45:o.kind==='petal'?1.13:1.34;
-     const du=Math.min(.50/nc,half*ratio/su)*scale;
-     const dv=Math.min(.52/nr,half/sv)*scale;
-     add(o,u,v,du,dv,q,lang,vertical);
-    }
-   }
- }
- for(const [name,a] of [['organ',O],['anchor',A],['tile',C],['stage',S]])g.setAttribute(name,new T.InstancedBufferAttribute(new Float32Array(a),4));
- g.setAttribute('shade',new T.InstancedBufferAttribute(new Float32Array(L),2));
- g.instanceCount=S.length/4;
- const glyphs=totals.seed||0, words=g.instanceCount-glyphs;
- if(words!==WORDS||glyphs!==SEED_GLYPHS)throw new Error('Phrase placement count does not match the generated geometry.');
- return {g,candidates,totals,words,glyphs};
-}
 function lookQ(position,target,up=new T.Vector3(0,0,1)){
  return new T.Quaternion().setFromRotationMatrix(new T.Matrix4().lookAt(position,target,up));
 }
@@ -249,23 +24,19 @@ export const unpackPoses=async url=>{
  if(!globalThis.DecompressionStream)throw new Error('This browser needs an update to open the 3D animation.');
  return decodePoseBytes(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
 };
-export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
- const ctx=new URLSearchParams(location.search).has('paper')?null:canvas.getContext('webgl2',{alpha:true,antialias:true,powerPreference:'high-performance'});
+export function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
+ const params=new URLSearchParams(location.search);
+ const ctx=params.has('paper')?null:canvas.getContext('webgl2',{alpha:true,antialias:true,powerPreference:'high-performance'});
  let renderer=ctx?new T.WebGLRenderer({canvas,context:ctx,alpha:true,antialias:true}):null;
  const scene=new T.Scene(), group=new T.Group();scene.add(group);
  const cam=new T.PerspectiveCamera(34,1,.004,80);
- const {poses,rows,point}=samplers(d,raw);
+ const {poses,rows,point}=makePoseTable(d,raw,{gpu:!!renderer});
  if(renderer && rows*d.frames.length>renderer.capabilities.maxTextureSize)throw new Error('This GPU cannot open the full flower.');
  inkMap.colorSpace=T.NoColorSpace;inkMap.minFilter=T.LinearMipmapLinearFilter;inkMap.magFilter=T.LinearFilter;inkMap.anisotropy=Math.min(12,renderer?.capabilities.getMaxAnisotropy()||1);inkMap.needsUpdate=true;
- const {g,candidates,totals,words,glyphs}=geometry(d,atlas,point);
- const U={poses:{value:poses},rows:{value:rows},f0:{value:0},f1:{value:0},blendPose:{value:0},timeline:{value:1},ink:{value:inkMap},chosen:{value:-1},lift:{value:0},quiet:{value:0},overviewInk:{value:0},nearInk:{value:null},screenPixels:{value:new T.Vector2(1,1)}};
+ const {g,candidates,totals,words,glyphs}=makeInkGeometry(d,atlas,point);
+ const U={poses:{value:poses},rows:{value:rows},f0:{value:0},f1:{value:0},blendPose:{value:0},timeline:{value:1},ink:{value:inkMap},chosen:{value:-1},lift:{value:0},quiet:{value:0},overviewInk:{value:0},escapeT:{value:0},viewTan:{value:1},viewAspect:{value:1},replayAlpha:{value:1},seedForm:{value:1},nearInk:{value:null},screenPixels:{value:new T.Vector2(1,1)}};
  const field=renderer?makeInkField(renderer,U,g):null;
- // The visible scene has no surface meshes. The shader uses the ink field for soft contrast.
- const ink=new T.Mesh(g,new T.RawShaderMaterial({
-  glslVersion:T.GLSL3,uniforms:U,side:T.DoubleSide,depthTest:false,depthWrite:false,
-  transparent:true,forceSinglePass:true,vertexShader:inkVertex,fragmentShader:inkFragment
- }));
- ink.frustumCulled=false;ink.renderOrder=2;group.add(ink);
+ if(field)group.add(makeInkMesh(g,U));
  const focusTex=inkMap.clone();focusTex.minFilter=T.LinearFilter;focusTex.magFilter=T.LinearFilter;focusTex.needsUpdate=true;
  const focusU={sharp:{value:0},ink:{value:focusTex},rect:{value:new T.Vector4()},opacity:{value:0},texel:{value:new T.Vector2(2/inkMap.image.width,2/inkMap.image.height)}};
  // A selected phrase owns its texture. Never re-upload a different
@@ -291,26 +62,8 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
   focusU.ink.value=activeFocusTexture||focusTex;
   focusU.image=img;focusU.sharp.value=+!!img;
  }
- const focus=new T.Mesh(new T.PlaneGeometry(1,1),new T.ShaderMaterial({
-  uniforms:focusU, transparent:true,depthTest:false,depthWrite:false, toneMapped:false,
-  vertexShader:'varying vec2 p; void main(){p=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-  fragmentShader:`uniform sampler2D ink; uniform vec4 rect; uniform float opacity,sharp; uniform vec2 texel; varying vec2 p;
-   void main(){
-    vec2 k=rect.xy+p*rect.zw;
-    float a=texture2D(ink,k).a;
-    vec2 d=texel;
-    float edge=max(max(texture2D(ink,k+vec2(d.x,0.)).a,texture2D(ink,k-vec2(d.x,0.)).a),max(texture2D(ink,k+vec2(0.,d.y)).a,texture2D(ink,k-vec2(0.,d.y)).a));
-    float rim=.53*edge*(1.-a);
-    float alpha=mix(max(a,.78*edge),a+rim,sharp)*opacity;
-    if(alpha<.009) discard;
-    vec3 original=mix(vec3(.96,.63,.64),vec3(.52,.063,.15),smoothstep(.04,.78,a));
-    vec3 detail=mix(vec3(.91,.52,.57),vec3(.61,.105,.196),a/max(.001,a+rim));
-    vec3 c=mix(original,detail,sharp);
-    gl_FragColor=vec4(c,alpha);
-   }`
- }));
- focus.renderOrder=10;focus.visible=false;scene.add(focus);
- if(!renderer)renderer=makePaperRenderer(canvas,d,raw,inkMap.image,g,U,focus,focusU,group,scene);
+ const focus=makeReadMesh(focusU);scene.add(focus);
+ if(!renderer)renderer=makePaperRenderer(canvas,d,raw,inkMap.image,g,U,focus,focusU,group);
  renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.8));renderer.setClearColor(0xf4d8df,0);
  const target=new T.Vector3(.02,0,1.15),orbitAim=new T.Vector3();
  const topCaption=matchMedia('(max-width: 900px), (max-aspect-ratio: 6/5)');
@@ -320,17 +73,18 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
  const seedCam=new T.Vector3(.123,-.664,.194);
  const seedLook=new T.Vector3(seedCenter.x,seedCenter.y,seedCenter.z+.044);
  const spinCenter=()=>{group.position.copy(seedCenter).sub(vC.copy(seedCenter).applyQuaternion(group.quaternion));};
- const orbit={az:-.06,el:.48,zoom:1,pan:0}; const seed={az:0,pitch:0};
+ const home={az:-.06,el:.48,zoom:1,pan:0};
+ const orbit={...home}; const seed={az:0,pitch:0};
  const touchPointer=matchMedia('(pointer: coarse)');
- const opts={reduced:matchMedia('(prefers-reduced-motion: reduce)').matches,inspect:new URLSearchParams(location.search).has('inspect')};
- let t=0,phase='seed',paused=false,mounted=true,readItem=null,readOn=false,nextAt=0,arrived=false,readQueue=[],activePointer=null,gesture=null,stamp=0,seedClock=0,currentWidth=0,currentHeight=0,readDelay=0,seedLock=null;
- let painted=false,cutToSeed=false,cutToOrbit=false,flight=null,lastPaint=null;
+ const opts={reduced:matchMedia('(prefers-reduced-motion: reduce)').matches,inspect:params.has('inspect')};
+ let t=0,phase=opts.reduced?'seed':'forming',paused=false,mounted=true,readItem=null,nextAt=0,readQueue=[],activePointer=null,gesture=null,stamp=0,seedClock=0,currentWidth=0,currentHeight=0,readDelay=0,seedLock=null;
+ let painted=false,cutToSeed=false,cutToOrbit=false,flight=null,rewind=null,formingAge=0,lastPaint=null;
  const choosePool=new Map();
  for(const p of candidates){if(!choosePool.has(p.lang))choosePool.set(p.lang,[]);choosePool.get(p.lang).push(p);}
  function shuffle(){const a=[...choosePool.keys()];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
  readQueue=shuffle();
  function rsz(){
-  let w=canvas.clientWidth,h=canvas.clientHeight;
+  const w=canvas.clientWidth,h=canvas.clientHeight;
   if(w&&h&&(w!==currentWidth||h!==currentHeight)){currentWidth=w;currentHeight=h;lastPaint=null;cam.aspect=w/h;renderer.setSize(w,h,false);field?.resize(w,h);cam.updateProjectionMatrix();}
  }
  function stagePose(frame){
@@ -352,13 +106,19 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
   const R=((cam.aspect<.62?5.70:5.17)+.55*headerRoom)/orbit.zoom;
   const aim=orbitAim.copy(target);aim.z+=.12*headerRoom+.64*ease((orbit.zoom-1)/3.65)+(orbit.pan||0);
   desPos.set(aim.x,aim.y-R*Math.cos(orbit.el),aim.z+R*Math.sin(orbit.el));
-  desQ.copy(lookQ(desPos,aim));cam.fov=34;
+  desQ.copy(lookQ(desPos,aim));
  }
  function globe(){
   orbitFrame();
   group.rotation.set(0,0,-orbit.az);
   group.position.copy(target).sub(rebaseP.copy(target).applyQuaternion(group.quaternion));
  }
+ function atOverview(){
+  if(readItem||Math.abs(wrapAngle(orbit.az-home.az))>1e-5||Math.abs(orbit.el-home.el)>1e-5||Math.abs(orbit.zoom-home.zoom)>1e-5||Math.abs(orbit.pan-home.pan)>1e-5)return false;
+  orbitFrame();
+  return Math.abs(wrapAngle(group.rotation.z+home.az))<1e-5&&cam.position.distanceToSquared(desPos)<1e-6&&Math.abs(cam.quaternion.dot(desQ))>1-1e-7&&cam.fov===34;
+ }
+ const overviewStrength=zoom=>overviewInkStrength(zoom,cam.aspect<.76&&touchPointer.matches);
  function onSurface(p){
   const q=point(p.o,p.u,p.v,new T.Vector3());
   const u=point(p.o,p.u+.005,p.v,new T.Vector3()).sub(q);
@@ -370,7 +130,11 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
  }
  function select(lang=null){
   if(phase!=='bloom')return false;
-  if(!readOn){
+  if(lang===null){if(!readQueue.length)readQueue=shuffle();lang=readQueue.shift();}
+  else readQueue=readQueue.filter(x=>x!==lang);
+  const pool=choosePool.get(lang);
+  if(!pool||!pool.length)return false;
+  if(!readItem){
    // Move into model coordinates before clearing its rotation. This preserves
    // the exact start view even after a rapid 180°/360° drag.
    rebaseQ.copy(group.quaternion).invert();
@@ -378,11 +142,6 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
    cam.quaternion.premultiply(rebaseQ);
    group.position.set(0,0,0);group.rotation.set(0,0,0);
   }
-  readOn=true;
-  if(lang===null){if(!readQueue.length)readQueue=shuffle();lang=readQueue.shift();}
-  else readQueue=readQueue.filter(x=>x!==lang);
-  let pool=choosePool.get(lang);
-  if(!pool||!pool.length)return false;
   const best=pool.map(p=>{const b=onSurface(p);return {p,b,score:b.q.clone().sub(new T.Vector3(.04,-.12,b.q.z)).length()+.30*b.n.dot(b.ext)+.18*(4-p.tier)+Math.random()*.16};}).sort((a,b)=>b.score-a.score)[0];
   const p=best.p,{q,u,n,ext}=best.b;
   const outward=n.clone().lerp(ext,.28).normalize();
@@ -406,16 +165,24 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
    img.src=new URL('./assets/read/'+p.q.code+'.png',import.meta.url).href;
   }else selection.detailDone=true;
   focusU.opacity.value=0; U.chosen.value=p.id; U.lift.value=0;
-  focus.visible=false;arrived=false;readDelay=0;nextAt=0;
+  focus.visible=false;readDelay=0;nextAt=0;
   cb.read?.(p.q);return true;
  }
- function resetRead(){
-  if(!readOn&&!readItem)return;
-  readOn=false;readItem=null;focus.visible=false;activeFocusTexture?.dispose();activeFocusTexture=null;focusU.ink.value=focusTex;focusU.image=null;nextAt=0;U.chosen.value=-1;U.lift.value=0;cb.read?.(null);
+ function clearLift(){
+  focus.visible=false;focusU.opacity.value=0;
+  U.chosen.value=-1;U.lift.value=0;
+  activeFocusTexture?.dispose();activeFocusTexture=null;
+  focusU.ink.value=focusTex;focusU.image=null;
  }
- function goHome(type, skip=false){
+ function resetRead(){
+  if(!readItem)return;
+  readItem=null;nextAt=0;
+  clearLift();
+  cb.read?.(null);
+ }
+ function goHome(type, {skip=false,onLand=null}={}){
   if(type==='settling'&&phase!=='growing')return;
-  if(type==='returning'&&phase!=='bloom')return;
+  if(type==='returning'&&(phase!=='bloom'||atOverview()))return;
   if(skip){
    // Skip enters at the authored final shot, not at the seed camera.
    shot(d.frames.length-2,d.frames.length-1,1);
@@ -427,17 +194,17 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
   const startAim=new T.Vector3(0,0,-1).applyQuaternion(cam.quaternion).multiplyScalar(range).add(cam.position);
   const radial=cam.position.clone().sub(target);
   flight={
-   age:0,duration:opts.reduced?0:type==='settling'?1.32:reading?1.62:1.12,reading,
+   age:0,duration:opts.reduced?0:type==='settling'?1.32:reading?1.62:1.12,onLand,
    z:cam.position.z,radius:Math.hypot(radial.x,radial.y),angle:Math.atan2(radial.x,-radial.y),startAim,
    up:new T.Vector3(0,1,0).applyQuaternion(cam.quaternion),
    fov:cam.fov,modelQ:group.quaternion.clone(),modelPos:group.position.clone(),
-   focus:focus.visible?focusU.opacity.value:0,quiet:U.quiet.value
+   focus:focus.visible?focusU.opacity.value:0,quiet:U.quiet.value,ink:U.overviewInk.value
   };
-  orbit.az=-.06;orbit.el=.48;orbit.zoom=1;orbit.pan=0;
+  Object.assign(orbit,home);
   t=(d.frames.at(-1)-1)/24;paused=false;seedLock=null;
-  readItem=null;readOn=false;nextAt=0;
-  points.clear();activePointer=null;gesture=0;
-  phase=type;cb.phase?.(type,{reading});
+  readItem=null;nextAt=0;
+  clearPointers();
+  phase=type;cb.phase?.(type,{willReplay:!!onLand});
  }
  function followHome(dt){
   const s=flight,p=opts.reduced||!s.duration?1:clamp((s.age+=dt)/s.duration);
@@ -457,13 +224,134 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
   focusU.opacity.value=s.focus*fade;focus.visible=focusU.opacity.value>.009;
   U.lift.value=focusU.opacity.value;
   U.quiet.value=s.quiet*(1-ease(p/.73));
-  cb.flight?.(p,phase,s.reading);
+  if(phase==='returning')U.overviewInk.value=T.MathUtils.lerp(s.ink,overviewStrength(home.zoom),k);
+  cb.flight?.(p,phase);
   return p>=1;
  }
  function land(){
-  flight=null;focus.visible=false;focusU.opacity.value=0;U.chosen.value=-1;U.lift.value=0;U.quiet.value=0;
-  activeFocusTexture?.dispose();activeFocusTexture=null;focusU.ink.value=focusTex;focusU.image=null;
+  const onLand=flight.onLand;
+  flight=null;clearLift();U.quiet.value=0;
+  if(onLand){onLand();return;}
   phase='bloom';cb.phase?.(phase);
+ }
+
+ function replay(){
+  if(phase!=='bloom')return;
+  if(opts.reduced){reset();return;}
+  if(atOverview())beginReplay();
+  else goHome('returning',{onLand:beginReplay});
+ }
+ function beginReplay(){
+  rewind={age:0,eye:cam.position.clone(),q:cam.quaternion.clone(),fov:cam.fov,quiet:U.quiet.value,ink:U.overviewInk.value};
+  group.updateMatrixWorld(true);orbitFrame();
+  rewind.tracks=planReplay();
+  clearPointers();
+  phase='replaying';cb.phase?.(phase);
+ }
+ function planReplay(){
+  const routeView=new T.Vector3(),baseRoute=new Float32Array(4);
+  const routeAttr=g.getAttribute('escapeRoute'),routes=routeAttr.array;
+  routes.fill(0);
+  const invHome=new T.Matrix4().compose(desPos,desQ,new T.Vector3(1,1,1)).invert();
+  const nearRim=candidates.flatMap(p=>{
+   const {q,n}=onSurface(p);
+   const world=group.localToWorld(q),facing=n.applyQuaternion(group.quaternion).dot(new T.Vector3().subVectors(desPos,world).normalize());
+   routeView.copy(world).applyMatrix4(invHome);
+   if(facing<.12||routeView.z>-.08)return [];
+   return [{p,x:routeView.x,y:routeView.y,z:-routeView.z}];
+  });
+  const tracks=[],used=new Set(),rand=random(180223);
+  const organ=g.getAttribute('organ').array,uv=g.getAttribute('anchor').array;
+  const branchRoots=new Map(d.objects.filter(o=>o.name.endsWith('rachis')).map(o=>[o.name.split(' •')[0],point(o,.5,0).z]));
+  const organInfo=new Map(d.objects.map(o=>{
+   const center=point(o,.5,.5);
+   const z=branchRoots.get(o.name.split(' •')[0])??center.z;
+   const layer=o.kind==='petal'?petalLayer(o.name):0;
+   const petal=Number(o.name.match(/petal (\d+)$/)?.[1]||1)-1;
+   return [o.o,{o,center:center.applyMatrix4(group.matrixWorld).applyMatrix4(invHome),layer,petal,z}];
+  }));
+  let routed=0;
+  const petals=[],foliage=[];
+  const routeRanges=Array.from({length:9},()=>[Infinity,0]);
+  for(let j=0;j<g.instanceCount;j++){
+   const i=4*j,k=organ[i+3];if(k===0)continue;
+   const {o,center,layer,petal,z}=organInfo.get(organ[i]);
+   const height=k===5?z:point(o,uv[i],uv[i+1],routeView).z*.92+z*.08;
+   phraseRoute(baseRoute,j,k,uv[i],uv[i+1],organ[i],center.x,center.y,layer,petal,height);
+   routes.set(baseRoute,i);routed++;
+   if(k===5){petals.push({i,layer,key:baseRoute[0]});continue;}
+   foliage.push({i,key:baseRoute[0]});
+  }
+  petals.sort((a,b)=>a.key-b.key||a.i-b.i);
+  for(let rank=0;rank<petals.length;rank++){
+   const {i,layer}=petals[rank],start=petalLaunch(rank,petals.length);
+   routes[i]=start;
+   if(opts.inspect){const range=routeRanges[layer];range[0]=Math.min(range[0],start);range[1]=Math.max(range[1],start+routes[i+1]);}
+  }
+  foliage.sort((a,b)=>a.key-b.key||a.i-b.i);
+  for(let rank=0;rank<foliage.length;rank++){
+   const {i}=foliage[rank],start=stalkLaunch(rank,foliage.length);
+   routes[i]=start;
+   if(opts.inspect){const range=routeRanges[8];range[0]=Math.min(range[0],start);range[1]=Math.max(range[1],start+routes[i+1]);}
+  }
+  if(opts.inspect){
+   canvas.dataset.routedPhrases=String(routed);
+   canvas.dataset.replayOrder=routeRanges.map(range=>range.map(v=>v.toFixed(3)).join(':')).join(',');
+  }
+  const choose=(filter,ang)=>{
+   const dx=Math.cos(ang),dy=Math.sin(ang);
+   let best=null,rating=-Infinity;
+   for(const w of nearRim){
+    if(used.has(w.p.id)||!filter(w.p))continue;
+    // Favor the petal lip on this side of the screen, alternating across the bloom.
+    const score=(w.x*dx+(w.y-.65)*dy)*.82-w.z*.23+(w.p.v-.62)*1.75+rand()*.30;
+    if(score>rating){rating=score;best=w;}
+   }
+   return best;
+  };
+  const place=(w,angle,hero)=>{
+   if(!w)return;
+   const i=4*w.p.id,start=routes[i],duration=hero?.146:routes[i+1];
+   used.add(w.p.id);routes.set([start,duration,angle,+hero],i);
+   if(opts.inspect)tracks.push({start,duration,hero,phrase:w.p.q.phrase});
+  };
+  // Fan out from the rose in waves. Travel favors the same side a phrase
+  // peeled from, but the exit direction belongs to the camera, not the model.
+  const directions=[3.35,.38,1.56,4.86,2.42,-.63,1.09,3.89];
+  for(let wave=0;wave<12;wave++){
+   const angle=directions[wave%directions.length];
+   const ring=Math.min(7,Math.floor(wave*8/12));
+   const code=REPLAY_LANGUAGES[wave%REPLAY_LANGUAGES.length];
+   const lead=choose(p=>p.q.code===code&&organInfo.get(p.o.o).layer===ring,angle)||choose(p=>p.q.code===code,angle);
+   place(lead,angle,true);
+   for(let tail=0;tail<8&&lead;tail++){
+    const follower=choose(p=>p.o===lead.p.o,angle);
+    place(follower,angle+(rand()-.5)*.68,false);
+   }
+  }
+  routeAttr.needsUpdate=true;field?.routesChanged();
+  return tracks;
+ }
+ function unravel(p){
+  U.escapeT.value=p<REPLAY_SEED_AT?p:0;
+  if(opts.inspect){
+   const active=rewind.tracks.filter(x=>p>=x.start&&p<x.start+x.duration);
+   canvas.dataset.escapeCount=String(active.length);
+   canvas.dataset.escapeHero=active.filter(x=>x.hero).map(x=>x.phrase).join(' / ');
+  }
+  U.replayAlpha.value=p<REPLAY_SEED_AT?1:0;
+  U.overviewInk.value=rewind.ink*(1-ease((p-.026)/.09));
+  if(p<REPLAY_SEED_AT){
+   orbitFrame();
+   const blend=ease(p/.092);
+   cam.position.lerpVectors(rewind.eye,desPos,blend);
+   cam.quaternion.copy(rewind.q).slerp(desQ,blend);
+   cam.fov=T.MathUtils.lerp(rewind.fov,34,blend);
+   U.quiet.value=rewind.quiet*(1-ease(p/.056));
+  }else{
+   U.quiet.value=0;U.chosen.value=-1;U.lift.value=0;focus.visible=false;
+   group.rotation.set(0,.12,0);spinCenter();cam.position.copy(seedCam);cam.quaternion.copy(lookQ(seedCam,seedLook));cam.fov=33;
+  }
  }
  function paint(now){
   if(!mounted)return;
@@ -476,11 +364,18 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
    t=Math.min(finish,t+elapsed);
    takeoff=t>=finish;
   }
-  const frame=phase==='seed'||phase==='growing'?1+t*24:d.frames.at(-1);
+  const replayP=rewind?Math.min(1,(rewind.age+=elapsed)/REPLAY_SECONDS):0;
+  if(phase==='forming'){
+   U.seedForm.value=Math.min(1,formingAge/SEED_FORM_SECONDS);
+   formingAge+=elapsed;
+  }
+  const frame=rewind&&replayP>=REPLAY_SEED_AT?1:phase==='forming'||phase==='seed'||phase==='growing'?1+t*24:d.frames.at(-1);
   const [i,j,r]=stagePose(frame);
-  if(flight){
+  if(rewind){
+   unravel(replayP);
+  } else if(flight){
    landed=followHome(elapsed);
-  } else if(phase==='seed'){
+  } else if(phase==='seed'||phase==='forming'){
    const ang=seed.az+(opts.reduced?0:seedClock*.46);
    group.rotation.set(seed.pitch*.63,.12,ang);
    spinCenter();
@@ -510,40 +405,45 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
     focus.quaternion.copy(lookQ(desPos,focus.position,up));
     focus.scale.set(w,w/readItem.p.q.ratio,1);
     focusU.opacity.value=ease(readItem.amount/.23);U.lift.value=focusU.opacity.value;
-    if(!arrived&&pop>=1){arrived=true;nextAt=now+(opts.reduced?10000000:4400);}
+    if(!opts.reduced&&pop>=1&&(!nextAt||cb.isLanguagePickerOpen?.()))nextAt=now+READ_INTERVAL_MS;
    }
    if(nextAt&&now>nextAt)select();
-  } else globe();
-  if(!flight){
+  } else {globe();cam.fov=34;}
+  if(!flight&&!rewind){
    const blend=opts.reduced||!painted||cutToSeed||cutToOrbit||(phase==='bloom'&&activePointer!==null&&!readItem)?1:1-Math.exp(-(phase==='growing'?18:readItem?5.9:5.6)*dt);
    cam.position.lerp(desPos,blend);
    cam.quaternion.slerp(desQ,blend);cutToSeed=false;cutToOrbit=false;
    U.quiet.value=T.MathUtils.lerp(U.quiet.value,readItem?1:0,opts.reduced?1:1-Math.exp(-5*dt));
    if(phase!=='bloom')U.quiet.value=0;
   }
-  const overviewTarget=phase==='bloom'&&!readItem?overviewInkStrength(orbit.zoom,cam.aspect<.76&&touchPointer.matches):0;
-  U.overviewInk.value=opts.reduced?overviewTarget:
-   T.MathUtils.lerp(U.overviewInk.value,overviewTarget,1-Math.exp(-10*dt));
+  if(!flight&&!rewind){
+   const overviewTarget=phase==='bloom'&&!readItem?overviewStrength(orbit.zoom):0;
+   U.overviewInk.value=opts.reduced?overviewTarget:
+    T.MathUtils.lerp(U.overviewInk.value,overviewTarget,1-Math.exp(-10*dt));
+  }
   // Static overview and paused growth should not repaint 33k glyphs each frame.
   const drawKey=[frame,cam.fov,...cam.position.toArray(),...cam.quaternion.toArray(),
-   ...group.position.toArray(),...group.quaternion.toArray(),U.quiet.value,U.overviewInk.value,U.chosen.value,U.lift.value,Number(focus.visible),
+   ...group.position.toArray(),...group.quaternion.toArray(),U.quiet.value,U.overviewInk.value,U.escapeT.value,U.replayAlpha.value,U.seedForm.value,U.chosen.value,U.lift.value,Number(focus.visible),
    ...(focus.visible?[...focus.position.toArray(),...focus.quaternion.toArray(),focus.scale.x,focusU.opacity.value]:[])];
   if(landed||takeoff||!lastPaint||drawKey.length!==lastPaint.length||drawKey.some((n,i)=>Math.abs(n-lastPaint[i])>.00005)){
-   cam.updateProjectionMatrix();field?.sample(group,cam);
+   cam.updateProjectionMatrix();U.viewTan.value=Math.tan(T.MathUtils.degToRad(cam.fov/2));U.viewAspect.value=cam.aspect;field?.sample(group,cam);
    if(renderer.render(scene,cam,landed||takeoff)!==false)lastPaint=drawKey;
   }
   if(takeoff)goHome('settling');
   if(landed)land();
-  if(opts.inspect){canvas.dataset.heading=group.rotation.z.toFixed(4);canvas.dataset.eye=cam.position.toArray().map(x=>x.toFixed(4)).join(',');canvas.dataset.readLanguages=String(choosePool.size);canvas.dataset.inkMode=field?'GPU':'Canvas';canvas.dataset.inkDepth=renderer.info.render.inkDepth?.join(',')??'';canvas.dataset.phrasePlacements=String(words);canvas.dataset.seedCharacters=String(glyphs);canvas.dataset.viewPhase=phase;canvas.dataset.poseFrame=frame.toFixed(1);canvas.dataset.flightProgress=flight?String(flight.age/Math.max(.001,flight.duration)):'1';}
+  if(rewind&&replayP>=REPLAY_SEED_AT){rewind=null;clearLift();reset();}
+  if(opts.inspect){canvas.dataset.heading=group.rotation.z.toFixed(4);canvas.dataset.overviewInk=U.overviewInk.value.toFixed(4);canvas.dataset.eye=cam.position.toArray().map(x=>x.toFixed(4)).join(',');canvas.dataset.readLanguages=String(choosePool.size);canvas.dataset.inkMode=field?'GPU':'Canvas';canvas.dataset.inkDepth=renderer.info.render.inkDepth?.join(',')??'';canvas.dataset.phrasePlacements=String(words);canvas.dataset.seedCharacters=String(glyphs);canvas.dataset.viewPhase=phase;canvas.dataset.poseFrame=frame.toFixed(1);canvas.dataset.replayProgress=replayP.toFixed(3);canvas.dataset.seedFormation=U.seedForm.value.toFixed(3);canvas.dataset.flightProgress=flight?String(flight.age/Math.max(.001,flight.duration)):'1';}
   canvas.toggleAttribute('data-close-view',phase==='bloom'&&orbit.zoom>1.17);
   if(!painted){painted=true;cb.painted?.();}
+  if(phase==='forming'&&U.seedForm.value>=1){phase='seed';cb.phase?.(phase);}
  }
- function start(){if(phase!=='seed')return;resetRead();phase='growing';t=0;seedLock={az:seed.az+(opts.reduced?0:seedClock*.46),pitch:seed.pitch*.63};paused=false;cb.phase?.(phase);if(opts.reduced)goHome('settling',true);}
+ function start(){if(phase!=='seed')return;resetRead();phase='growing';t=0;seedLock={az:seed.az+(opts.reduced?0:seedClock*.46),pitch:seed.pitch*.63};paused=false;cb.phase?.(phase);if(opts.reduced)goHome('settling',{skip:true});}
  function reset(){
-  if(phase!=='bloom')return;resetRead();phase='seed';t=0;paused=false;cutToSeed=true;seed.az=0;seed.pitch=0;seedClock=0;
+  if(phase!=='bloom'&&phase!=='replaying')return;resetRead();U.escapeT.value=0;U.replayAlpha.value=1;formingAge=0;U.seedForm.value=opts.reduced?1:0;phase=opts.reduced?'seed':'forming';t=0;paused=false;cutToSeed=true;seed.az=0;seed.pitch=0;seedClock=0;
   cb.phase?.(phase);
  }
  const points=new Map();let readTap=null;
+ function clearPointers(){points.clear();activePointer=null;gesture=0;readTap=null;}
  function focusCorners(){
   return [[-.5,-.5],[.5,-.5],[.5,.5],[-.5,.5]].map(([x,y])=>{
    const v=new T.Vector3(x*focus.scale.x,y*focus.scale.y,0).applyQuaternion(focus.quaternion).add(focus.position).project(cam);
@@ -571,7 +471,7 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
  };
  canvas.addEventListener('pointerdown',e=>{
   if(phase!=='seed'&&phase!=='bloom')return;
-  if(readOn&&points.size===0&&e.button===0)readTap={id:e.pointerId,x:e.clientX,y:e.clientY};
+  if(readItem&&points.size===0&&e.button===0)readTap={id:e.pointerId,x:e.clientX,y:e.clientY};
   else readTap=null;
   canvas.setPointerCapture(e.pointerId);points.set(e.pointerId,[e.clientX,e.clientY]);activePointer=e.pointerId;gesture=distance();
  });
@@ -588,17 +488,19 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
   else spin(e.clientX-p[0],e.clientY-p[1]);
  });
  for(const ev of ['pointercancel','pointerup','lostpointercapture'])canvas.addEventListener(ev,e=>{
-  const dismiss=e.type==='pointerup'&&readTap?.id===e.pointerId&&readOn&&
-   (cb.canDismissRead?.()??true)&&!onLiftedInk(e.clientX,e.clientY);
+  const dismiss=e.type==='pointerup'&&readTap?.id===e.pointerId&&readItem&&
+   !cb.isLanguagePickerOpen?.()&&!onLiftedInk(e.clientX,e.clientY);
   if(readTap?.id===e.pointerId)readTap=null;
   points.delete(e.pointerId);activePointer=points.size?[...points.keys()][0]:null;gesture=distance();
   if(dismiss)goHome('returning');
  });
  canvas.addEventListener('wheel',e=>{if(phase!=='bloom')return;e.preventDefault();zoomBy(Math.exp(-e.deltaY*.0017));},{passive:false});
  canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();mounted=false;cb.failure?.('The 3D view lost its WebGL connection. Reload to try again.');});
+ if(phase==='forming')U.seedForm.value=0;
+ cb.phase?.(phase);
  requestAnimationFrame(paint);
- return {start,reset,skip:()=>goHome('settling',true),select,overview:()=>goHome('returning'),zoomBy,spin,
-  pause:()=>{if(phase!=='growing')return false;paused=!paused;return paused;},get phase(){return phase;},get reading(){return readOn;}, words,glyphs,
+ return {start,replay,skip:()=>goHome('settling',{skip:true}),select,overview:()=>goHome('returning'),zoomBy,spin,
+  pause:()=>{if(phase!=='growing')return false;paused=!paused;return paused;},get phase(){return phase;}, words,glyphs,
   readLanguages:[...choosePool.keys()],inspect:()=>({phase,t,read:readItem?.p.q.name,word:readItem?.p.q.phrase,onSurface:!!readItem,focusVisible:focus.visible,overviewInk:U.overviewInk.value,focusSource:focus.visible?(focusU.image?'detail':'atlas'):null,focusBounds:focus.visible?focusCorners():null,lift:readItem?.amount??0,seedOpacity:1-ease((U.timeline.value-119)/72),totals,words,glyphs,modelTurns:group.rotation.z,cam:[...cam.position.toArray()],scene:renderer.info.render}),
  };
 }
