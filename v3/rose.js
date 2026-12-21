@@ -1,8 +1,8 @@
 
 import * as T from './vendor/three.module.min.js';
-import {makePaperRenderer} from './paper.js?v=14-overview';
+import {makePaperRenderer} from './paper.js?v=16-ink';
 import {decodePoseBytes} from './pose-codec.js?v=10';
-import {INK_CELL,depthShadeGLSL} from './ink-depth.js?v=8';
+import {INK_CELL,depthShadeGLSL,overviewInkStrength} from './ink-depth.js?v=16-ink';
 
 const TEXW = 1024, WORDS = 32800, SEED_GLYPHS = 1136;
 const disappearing = o=>o.kind==='seed'||o.name.includes('Emergence collar');
@@ -33,17 +33,17 @@ const inkVertex = vertexCommon + '\n' + [
  vec3 lightN=wn*(2.*smoothstep(-.30,.30,facing)-1.);`,
  ' float xdir=sign((viewMatrix*modelMatrix*vec4(u,0.)).x); float ydir=sign((viewMatrix*modelMatrix*vec4(v,0.)).y);',
  ' vec2 soft=vec2(position.x*xdir,position.y*ydir); if(stage.w>.5)soft=vec2(soft.y,-soft.x); uvInk=tile.xy+(.5+.5*soft)*tile.zw;',
- ' float k=organ.w; vec3 rgb=vec3(.50,.78,.46); if(k==0.)rgb=vec3(.92,.67,.43); if(k==3.)rgb=vec3(.73,.58,.37); if(k==5.)rgb=mix(vec3(.86,.24,.32),vec3(1.,.48,.53),stage.z);',
- ' if(k==1.)rgb=vec3(.59,.82,.45); if(k==2.)rgb=mix(vec3(.48,.74,.42),vec3(.64,.82,.49),stage.z); if(k==4.)rgb=vec3(.64,.78,.43);',
+ ' float k=organ.w; vec3 rgb=vec3(.12,.34,.22); if(k==0.)rgb=vec3(.42,.18,.12); if(k==3.)rgb=vec3(.45,.27,.20);',
+ ' if(k==1.)rgb=vec3(.13,.31,.21); if(k==2.)rgb=mix(vec3(.12,.35,.23),vec3(.23,.46,.28),stage.z); if(k==4.)rgb=vec3(.20,.36,.23);',
  ` float diffuse=clamp(.30+dot(lightN,normalize(vec3(-.63,-.54,1.2))),0.,1.);
  float bright=.75+.25*diffuse;
  if(k==5.){
-   vec3 base=mix(vec3(.54,.065,.139),vec3(.87,.218,.320),shade.y);
-   vec3 tip=mix(vec3(.91,.290,.409),vec3(1.,.51,.57),diffuse);
+   vec3 base=mix(vec3(.43,.045,.16),vec3(.71,.09,.25),shade.y);
+   vec3 tip=mix(vec3(.65,.13,.29),vec3(.83,.27,.42),diffuse);
    rgb=mix(base,tip,shade.x*.38);
    bright=.79+.21*diffuse;
  }`,
- ' tone=rgb*bright*(1.-quiet*.70); float fade=stage.y<500.?1.-smoothstep(119.,191.,timeline):1.; appear=fade*(k==0.?1.:smoothstep(stage.x-1.,stage.x+5.,timeline))*mix(.80,1.,shy); if(float(gl_InstanceID)==chosen)appear*=1.-lift;',
+ ' tone=rgb*bright; float fade=stage.y<500.?1.-smoothstep(119.,191.,timeline):1.; appear=fade*(k==0.?1.:smoothstep(stage.x-1.,stage.x+5.,timeline))*mix(.80,1.,shy)*(1.-quiet*.71); if(float(gl_InstanceID)==chosen)appear*=1.-lift;',
  ' p+=n*front*mix(.0020,.0013,float(k==0.)); vec4 qView=viewMatrix*modelMatrix*vec4(p,1.); eyeDepth=-qView.z; partKind=k; gl_Position=projectionMatrix*qView;',
  '}'
 ].join('\n');
@@ -57,7 +57,7 @@ out vec4 pixel;
 `+depthShadeGLSL+`
 void main(){
  float a=texture(ink,uvInk).a;
- if(a*appear<.02)discard;
+ if(a<.014||appear<.012)discard;
  ivec2 size=textureSize(nearInk,0);
  vec2 at=gl_FragCoord.xy/screenPixels*vec2(size)-.5;
  ivec2 cell=ivec2(floor(at));
@@ -77,13 +77,16 @@ void main(){
  float tucked=partKind>0.&&partKind<5.?softContrast(petalShade):0.;
  float alpha=min(inkOpacity(shade,0.),inkOpacity(tucked,1.));
  vec3 rich=clamp(mix(vec3(dot(tone,vec3(.25,.62,.13))),tone,1.04)*1.04,0.,1.);
- vec3 recess=mix(vec3(dot(tone,vec3(.25,.62,.13))),tone,.91)*.83;
+ vec3 recess=mix(vec3(dot(tone,vec3(.25,.62,.13))),tone,.86);
  vec3 color=mix(rich,recess,shade);
-  // Recover thin front strokes at the narrower phone framing without
+  // Recover thin front strokes at a distance without
   // bringing back recessed ink or green lettering behind the petals.
   float front=(1.-smoothstep(.04,.54,max(shade,tucked)))*overviewInk;
-  float stroke=smoothstep(mix(.15,.19,shade)-.025*front,.70,a)*appear*alpha;
-  stroke=min(1.,stroke*(1.+.23*front));
+  float mask=smoothstep(mix(.072,.16,shade)-.025*front,.52,a);
+  float foliage=float(partKind>0.&&partKind<5.);
+  // Bring out small green strokes without lifting anything hidden by petals.
+  mask=mix(mask,sqrt(mask),max(1.-shade,front)*mix(.52,.78,foliage));
+  float stroke=min(1.,mask*(1.22+.35*front))*appear*alpha;
  if(stroke<.012)discard;
  pixel=vec4(color,stroke);
 }
@@ -308,8 +311,9 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
  }));
  focus.renderOrder=10;focus.visible=false;scene.add(focus);
  if(!renderer)renderer=makePaperRenderer(canvas,d,raw,inkMap.image,g,U,focus,focusU,group,scene);
- renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.8));renderer.setClearColor(0x101015,0);
- const target=new T.Vector3(.02,0,1.15);
+ renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.8));renderer.setClearColor(0xf4d8df,0);
+ const target=new T.Vector3(.02,0,1.15),orbitAim=new T.Vector3();
+ const topCaption=matchMedia('(max-width: 900px), (max-aspect-ratio: 6/5)');
  const desPos=new T.Vector3(),desQ=new T.Quaternion(),camLabel=new T.Vector3(),worldUp=new T.Vector3(0,0,1),flightPos=new T.Vector3(),flightAim=new T.Vector3(),flightUp=new T.Vector3(),rebaseQ=new T.Quaternion(),rebaseP=new T.Vector3();
  const vA=new T.Vector3(),vC=new T.Vector3();
  const seedCenter=seedShotAim.clone();
@@ -343,8 +347,10 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
   cam.fov=a[7]+(b[7]-a[7])*r;
  }
  function orbitFrame(){
-  const R=(cam.aspect<.62?5.70:5.17)/orbit.zoom;
-  const aim=target.clone();aim.z+=.64*ease((orbit.zoom-1)/3.65)+(orbit.pan||0);
+  const compact=topCaption.matches;
+  const headerRoom=compact?1-ease((orbit.zoom-1)/.7):0;
+  const R=((cam.aspect<.62?5.70:5.17)+.55*headerRoom)/orbit.zoom;
+  const aim=orbitAim.copy(target);aim.z+=.12*headerRoom+.64*ease((orbit.zoom-1)/3.65)+(orbit.pan||0);
   desPos.set(aim.x,aim.y-R*Math.cos(orbit.el),aim.z+R*Math.sin(orbit.el));
   desQ.copy(lookQ(desPos,aim));cam.fov=34;
  }
@@ -444,7 +450,7 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
   const radius=T.MathUtils.lerp(s.radius,Math.abs(desPos.y-target.y),k);
   const angle=s.angle*(1-k);
   flightPos.set(target.x+radius*Math.sin(angle),target.y-radius*Math.cos(angle),T.MathUtils.lerp(s.z,desPos.z,k));
-  flightAim.lerpVectors(s.startAim,target,k);flightUp.copy(s.up).lerp(worldUp,k);
+  flightAim.lerpVectors(s.startAim,orbitAim,k);flightUp.copy(s.up).lerp(worldUp,k);
   if(flightUp.lengthSq()<.04)flightUp.copy(worldUp);
   cam.position.copy(flightPos);cam.quaternion.copy(lookQ(flightPos,flightAim,flightUp));cam.fov=T.MathUtils.lerp(s.fov,34,k);
   const fade=1-ease(p/.33);
@@ -515,9 +521,8 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
    U.quiet.value=T.MathUtils.lerp(U.quiet.value,readItem?1:0,opts.reduced?1:1-Math.exp(-5*dt));
    if(phase!=='bloom')U.quiet.value=0;
   }
-  const phoneOverview=phase==='bloom'&&!readItem&&cam.aspect<.76&&touchPointer.matches;
-  const overviewTarget=Number(phoneOverview);
-  U.overviewInk.value=opts.reduced||phase!=='bloom'||readItem?.started?overviewTarget:
+  const overviewTarget=phase==='bloom'&&!readItem?overviewInkStrength(orbit.zoom,cam.aspect<.76&&touchPointer.matches):0;
+  U.overviewInk.value=opts.reduced?overviewTarget:
    T.MathUtils.lerp(U.overviewInk.value,overviewTarget,1-Math.exp(-10*dt));
   // Static overview and paused growth should not repaint 33k glyphs each frame.
   const drawKey=[frame,cam.fov,...cam.position.toArray(),...cam.quaternion.toArray(),
@@ -529,7 +534,8 @@ export async function makeRose(canvas,d,raw,atlas,inkMap,cb={}) {
   }
   if(takeoff)goHome('settling');
   if(landed)land();
-  if(opts.inspect){canvas.dataset.heading=group.rotation.z.toFixed(4);canvas.dataset.eye=cam.position.toArray().map(x=>x.toFixed(4)).join(',');canvas.dataset.readLanguages=String(choosePool.size);canvas.dataset.inkMode=field?'GPU':'Canvas';canvas.dataset.inkDepth=renderer.info.render.inkDepth?.join(',')??'';canvas.dataset.phrasePlacements=String(words);canvas.dataset.seedCharacters=String(glyphs);canvas.dataset.viewPhase=phase;canvas.dataset.flightProgress=flight?String(flight.age/Math.max(.001,flight.duration)):'1';}
+  if(opts.inspect){canvas.dataset.heading=group.rotation.z.toFixed(4);canvas.dataset.eye=cam.position.toArray().map(x=>x.toFixed(4)).join(',');canvas.dataset.readLanguages=String(choosePool.size);canvas.dataset.inkMode=field?'GPU':'Canvas';canvas.dataset.inkDepth=renderer.info.render.inkDepth?.join(',')??'';canvas.dataset.phrasePlacements=String(words);canvas.dataset.seedCharacters=String(glyphs);canvas.dataset.viewPhase=phase;canvas.dataset.poseFrame=frame.toFixed(1);canvas.dataset.flightProgress=flight?String(flight.age/Math.max(.001,flight.duration)):'1';}
+  canvas.toggleAttribute('data-close-view',phase==='bloom'&&orbit.zoom>1.17);
   if(!painted){painted=true;cb.painted?.();}
  }
  function start(){if(phase!=='seed')return;resetRead();phase='growing';t=0;seedLock={az:seed.az+(opts.reduced?0:seedClock*.46),pitch:seed.pitch*.63};paused=false;cb.phase?.(phase);if(opts.reduced)goHome('settling',true);}

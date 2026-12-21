@@ -9,6 +9,11 @@ export function depthShade(z, near, neighborDistance = 0) {
 }
 // Smooth shares on either side of a sample center; no hard cell boundary.
 export function inkBlend(t){return t*t*(3-2*t);}
+// Restore front-stroke coverage at the widest framing, easing off as you zoom.
+export function overviewInkStrength(zoom,narrowTouch){
+ const t=Math.max(0,Math.min(1,(zoom-1)/.65));
+ return (narrowTouch?1:.8)*(1-inkBlend(t));
+}
 export function softContrast(shade){return 1-Math.pow(Math.max(0,1-shade),1.5);}
 export function inkOpacity(shade, underPetal) {
  return 1-(underPetal?.87:.70)*shade;

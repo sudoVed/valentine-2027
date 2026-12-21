@@ -1,6 +1,6 @@
 
 import * as T from './vendor/three.module.min.js';
-import {makeRose, unpackPoses} from './rose.js?v=14-overview';
+import {makeRose, unpackPoses} from './rose.js?v=16-ink';
 import {matchLanguages} from './language-search.js?v=10';
 
 

@@ -1,14 +1,14 @@
 
 import * as T from './vendor/three.module.min.js';
-import {INK_CELL,depthShade,inkOpacity,inkBlend,softContrast} from './ink-depth.js?v=8';
+import {INK_CELL,depthShade,inkOpacity,inkBlend,softContrast} from './ink-depth.js?v=16-ink';
 
 // Same baked surfaces and phrase anchors as WebGL. Browser-safe renderer for
 // devices that don't provide a WebGL context (including the QA browser).
 export function makePaperRenderer(canvas,d,raw,ink,g,U,focus,focusU,group,scene){
  const ctx=canvas.getContext('2d',{alpha:true,desynchronized:true});
  if(!ctx)throw new Error('No supported canvas renderer');
- const bank=['#fbc78d','#b2dc75','#97d56c','#dca56f','#cadd80','#ed506a','#bded83',
-  '#a9344e','#c6415b','#dc526b','#ed677c','#f5798a','#fc8c9c','#ffa0ad'];
+ const bank=['#642b21','#234d37','#205838','#693f30','#335640','#a51b47','#356c47',
+  '#66112e','#851337','#9d1843','#ad204a','#b92c53','#c84465','#d26177'];
  const ratio=.36;
  const smooth=(x)=>{const v=Math.max(0,Math.min(1,x));return v*v*(3-2*v);};
  const focusTile=document.createElement('canvas');let tileKey='';
@@ -104,7 +104,9 @@ export function makePaperRenderer(canvas,d,raw,ink,g,U,focus,focusU,group,scene)
     const tucked=softContrast(hiddenByPetal);
     alpha*=Math.min(inkOpacity(shade,false),inkOpacity(tucked,true));
     const front=(1-smooth((Math.max(shade,tucked)-.04)/.50))*U.overviewInk.value;
-    alpha=Math.min(.98,alpha*(1+.23*front));
+    const added=(1-Math.max(shade,tucked))*(k>0&&k<5?.15:.12);
+    alpha*=1+added+(k>0&&k<5?.40:.32)*front;
+    alpha=Math.min(alpha,sample[m+7]/(k===0?.94:.84));
     if(shade>.55)farCount[k]++;else nearCount[k]++;
     if(alpha<.013)continue;
     if(alpha!==prevAlpha){ctx.globalAlpha=alpha;prevAlpha=alpha;}

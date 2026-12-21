@@ -102,3 +102,16 @@ assert.equal(matchLanguages(ink.phrases,usable,'no-such-language-2027').length,0
 assert(ui.includes("closest('#find-panel,#find')"));
 assert(app.includes("if(dismiss)goHome('returning')"));
 console.log('Verified all 149 search entries, accented and native-script queries, and outside dismissal.');
+
+const {overviewInkStrength}=await import('../v3/ink-depth.js');
+assert(overviewInkStrength(1,false)>.7,'wide desktop overview gets more contrast');
+assert(overviewInkStrength(1,true)>=overviewInkStrength(1,false),'narrow touch framing keeps extra contrast');
+assert(overviewInkStrength(1,false)>overviewInkStrength(1.25,false));
+assert.equal(overviewInkStrength(2,false),0,'close orbit retains normal ink');
+assert(css.includes('#fff4ef')&&css.includes('color-scheme:light')&&html.includes('content="#f4d8df"'));
+assert(app.includes('(1.-quiet*.71)')&&paper.includes('1-U.quiet.value*.71'),'Read dims surrounding marks by alpha in both renderers');
+assert(app.includes('flightAim.lerpVectors(s.startAim,orbitAim,k)'), 'Overview arrives at the same responsive aim as the orbit');
+assert(app.includes('float stroke=min(1.,mask*(1.22+.35*front))*appear*alpha;'), 'all stages strengthen strokes without weakening the fade');
+console.log('Verified blush theme, responsive framing, and stronger ink across stages.');
+
+assert(/#language\{[^}]*background:#fff8f6;color:#421629;font-size:clamp\(1rem,[^)]*\);font-weight:700/.test(css), "Read language name needs a solid high-contrast backing and at least 16px text");
